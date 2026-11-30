@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Notebeat</title>
+<style>
+:root{--bg:#0d0c0b;--panel:#161412;--line:#2c2825;--fg:#ece6d8;--dim:#8c8578;--ac:#ff4d1f;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--disp:"Arial Narrow","Helvetica Neue",Impact,system-ui,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.45 var(--mono);overflow:hidden;user-select:none}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.08;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.ov{position:fixed;inset:0;display:flex;background:rgba(13,12,11,.9);padding:16px;overflow:auto;z-index:2}
+.ov[hidden],[hidden]{display:none!important}
+.card{margin:auto;background:var(--panel);border:1px solid var(--line);border-top:8px solid var(--ac);padding:20px 26px 22px;width:min(580px,100%)}
+h1{margin:0;font:900 clamp(52px,11vw,88px)/.8 var(--disp);letter-spacing:-.045em;text-transform:uppercase}
+h1 i{color:var(--ac);font-style:normal}
+.sub{margin:12px 0 16px;color:var(--dim);text-transform:uppercase;letter-spacing:.14em;font-size:11px}
+button,.drop{font:inherit;font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--fg);background:transparent;border:1px solid var(--line);border-radius:0;padding:11px 14px;cursor:pointer;transition:none}
+button:hover,.drop:hover{border-color:var(--fg)}
+button.on{background:var(--fg);color:var(--bg);border-color:var(--fg);font-weight:700}
+button.ghost{border:none;color:var(--dim);padding:10px 0 0;text-decoration:underline;text-underline-offset:4px}
+button.ghost:hover{color:var(--fg)}
+button.big{width:100%;margin-top:10px;padding:14px;font:900 20px var(--disp);letter-spacing:.06em}
+button.big.on{background:var(--ac);border-color:var(--ac);color:#0d0c0b}
+button.big.on:hover{background:var(--fg);border-color:var(--fg)}
+.drop{display:block;text-align:center;padding:24px 12px;border:1px dashed #4a443d;font-size:12px}
+.drop.over{border-color:var(--ac);color:var(--ac)}
+.bar{height:8px;background:var(--line);margin:16px 0 8px;visibility:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--ac)}
+#astat{margin:0;color:var(--dim);min-height:18px;font-size:12px;text-transform:uppercase;letter-spacing:.08em}
+.row{display:flex;gap:0;flex-wrap:wrap;margin:12px 0 0;align-items:center}
+.row>span{width:100%;color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.22em;margin-bottom:7px}
+.row>span b{color:var(--fg)}
+.seg{display:grid;grid-template-columns:repeat(5,1fr);width:100%}
+.seg button{margin-left:-1px;padding:11px 0}
+input[type=range]{flex:1;min-width:120px;accent-color:var(--ac)}
+select{font:inherit;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:0;padding:9px 10px;margin-right:12px}
+#keyhint{color:var(--dim);letter-spacing:.3em}
+#info{color:var(--dim);font-size:11px;margin:18px 0 0;text-transform:uppercase;letter-spacing:.08em;border-top:1px solid var(--line);padding-top:12px}
+#hud{position:fixed;inset:0;pointer-events:none}
+#prog{position:absolute;top:0;left:0;height:3px;width:100%;background:var(--ac);transform-origin:left;transform:scaleX(0)}
+#score{position:absolute;top:18px;right:22px;font:700 38px var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+#score::before{content:'SCORE';display:block;font-size:10px;letter-spacing:.3em;color:var(--dim);font-weight:400}
+#acc{position:absolute;top:80px;right:22px;color:var(--dim);font-size:14px;letter-spacing:.1em}
+#combo{position:absolute;left:50%;top:33%;transform:translateX(-50%);font:900 84px/1 var(--disp);letter-spacing:-.03em;text-shadow:0 2px 0 #000}
+#combo:not(:empty)::after{content:'COMBO';display:block;font:400 11px var(--mono);letter-spacing:.4em;color:var(--dim);text-align:center}
+#judge{position:absolute;left:50%;top:25%;transform:translateX(-50%);font:900 28px var(--disp);letter-spacing:.08em;text-transform:uppercase;text-shadow:0 2px 0 #000}
+#keys{position:absolute;display:flex;left:50%;transform:translateX(-50%)}
+#keys b{flex:1;margin:0 3px;text-align:center;padding:9px 0 8px;background:#1d1a17;border:1px solid var(--c);border-bottom-width:6px;color:var(--c);font:900 22px/1 var(--disp);border-radius:3px}
+#keys b.d{background:var(--c);color:#0d0c0b;transform:translateY(4px);border-bottom-width:2px}
+#go{position:absolute;left:0;right:0;top:44%;text-align:center;font:900 120px/1 var(--disp);color:var(--fg);opacity:.9}
+.res{margin:18px 0 8px;border-top:1px solid var(--line)}
+.res div{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);color:var(--dim);text-transform:uppercase;letter-spacing:.14em;font-size:11px}
+.res b{color:var(--fg);font-size:14px;letter-spacing:.04em}
+#grade{font:900 170px/.8 var(--disp);color:var(--ac);letter-spacing:-.05em}
+#pause h1,#results h1{font-size:64px}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div id="hud" hidden>
+  <div id="prog"></div><div id="score">0</div><div id="acc"></div>
+  <div id="judge"></div><div id="combo"></div><div id="go"></div><div id="keys"></div>
+</div>
+
+<div id="menu" class="ov"><div class="card">
+  <h1>Note<i>beat</i></h1>
+  <p class="sub">Feed it a track. It finds the BPM + melody. You play it.</p>
+  <label class="drop" id="drop"><input type="file" id="file" accept="audio/*" hidden><span>▼ Drop a track here or click to browse · mp3 wav ogg m4a</span></label>
+  <button id="demo" class="ghost">no track? play the built-in demo</button>
+  <div class="bar" id="abar"><i id="abari"></i></div>
+  <p id="astat"></p>
+  <div id="opts" hidden>
+    <div class="row"><span>01 / Difficulty</span><div class="seg">
+      <button data-d="easy">Easy</button><button data-d="normal">Normal</button><button data-d="hard">Hard</button><button data-d="expert">Expert</button><button data-d="insane">Insane</button></div></div>
+    <div class="row"><span>02 / Keys</span><select id="keysel"><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option></select><em id="keyhint"></em></div>
+    <div class="row"><span>03 / Note speed <b id="spv"></b></span><input type="range" id="speed" min="1" max="10" step="1"></div>
+    <div class="row"><span>04 / Audio offset <b id="cav"></b> ms · raise if notes feel early</span><input type="range" id="cal" min="-150" max="150" step="5"></div>
+    <p id="info"></p>
+    <button id="play" class="big on">Play</button>
+  </div>
+</div></div>
+
+<div id="pause" class="ov" hidden><div class="card"><h1>Paused</h1>
+  <button id="resume" class="big on">Resume (Esc)</button><button id="quit" class="big">Quit to menu</button></div></div>
+
+<div id="results" class="ov" hidden><div class="card"><div id="grade"></div>
+  <div class="res" id="resg"></div>
+  <button id="retry" class="big on">Retry</button><button id="tomenu" class="big">Menu</button></div></div>
+
+<script type="module">
+'use strict';
+const $=id=>document.getElementById(id);
+const KEYSETS={3:['KeyD','Space','KeyJ'],4:['KeyS','KeyD','KeyJ','KeyK'],5:['KeyS','KeyD','Space','KeyJ','KeyK'],6:['KeyA','KeyS','KeyD','KeyJ','KeyK','KeyL'],7:['KeyA','KeyS','KeyD','Space','KeyJ','KeyK','KeyL']};
+const LBL={KeyA:'A',KeyS:'S',KeyD:'D',Space:'␣',KeyJ:'J',KeyK:'K',KeyL:'L'};
+const DIFFS={easy:{keys:3,density:.30,gap:.30,snap:2},normal:{keys:4,density:.5,gap:.22,snap:2},hard:{keys:5,density:.75,gap:.16,snap:4},expert:{keys:6,density:.95,gap:.12,snap:4},insane:{keys:7,density:1,gap:.09,snap:4}};
+const JUDGE=[['PERFECT',300,'#ece6d8',.045,1],['GREAT',200,'#7fb7a4',.09,.7],['GOOD',100,'#f2b134',.15,.4]];
+const KCOL={KeyA:[1,.30,.12],KeyL:[1,.30,.12],KeyS:[.95,.69,.2],KeyK:[.95,.69,.2],KeyD:[.50,.72,.64],KeyJ:[.50,.72,.64],Space:[.93,.90,.85]};
+const WIN=.15, LEAD=2;
+const params=new URLSearchParams(location.search), AUTO=params.has('auto');
+
+/* ---------- settings ---------- */
+const S={diff:'normal',keys:4,speed:6,cal:0};
+try{Object.assign(S,JSON.parse(localStorage.getItem('nb')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('nb',JSON.stringify(S))}catch(e){}};
+
+/* ---------- audio ---------- */
+let ctx=null;
+const audio=()=>{if(!ctx)ctx=new AudioContext({latencyHint:'interactive'});if(ctx.state!=='running')ctx.resume();return ctx};
+let libs=null;const loadLibs=()=>libs||(libs=import('./vendor.js'));
+(window.requestIdleCallback||setTimeout)(()=>loadLibs().catch(()=>{}));
+const tick=()=>new Promise(r=>setTimeout(r));
+
+function demoSong(){
+  const sr=44100,dur=40,n=sr*dur,b=audio().createBuffer(1,n,sr),d=b.getChannelData(0),spb=.5;
+  const pat=[0,3,5,7,10,7,5,3,0,5,7,12,10,7,5,0];
+  for(let beat=0;beat<dur/spb;beat++){
+    const t0=beat*spb,i0=(t0*sr)|0;
+    for(let i=0;i<.18*sr;i++){const t=i/sr;d[i0+i]+=Math.sin(2*Math.PI*(50*t+14*(1-Math.exp(-t*30))/30*30*0+ (110*(1-Math.exp(-t*25))/25)))*Math.exp(-t*22)*.7}
+    for(let h=0;h<2;h++){ // note on every 8th
+      const f=440*Math.pow(2,pat[(beat*2+h)%16]/12),s0=((t0+h*.25)*sr)|0;
+      for(let i=0;i<.22*sr;i++){const t=i/sr,ph=2*Math.PI*f*t;d[s0+i]+=(Math.sin(ph)+.3*Math.sin(2*ph)+.1*Math.sin(3*ph))*Math.exp(-t*9)*.28}
+      if(h===1)for(let i=0;i<.03*sr;i++)d[s0+i]+=(Math.random()*2-1)*Math.exp(-i/sr*160)*.12;
+    }
+  }
+  return b;
+}
+
+/* ---------- analysis: decode -> onsets + pitch + bpm (libs: web-audio-beat-detector, pitchy) ---------- */
+async function analyze(buf,prog){
+  const {PitchDetector,guess}=await loadLibs();
+  const sr=buf.sampleRate,n=buf.length,a=buf.getChannelData(0),c=buf.numberOfChannels>1?buf.getChannelData(1):a;
+  const mono=new Float32Array(n);for(let i=0;i<n;i++)mono[i]=(a[i]+c[i])*.5;
+  const bpmP=guess(buf).catch(()=>null); // runs in its own worker, in parallel
+  // onset flux
+  const HOP=512,W=1024,F=Math.floor((n-W)/HOP),flux=new Float32Array(F);let pf=0,pd=0;
+  for(let f=0;f<F;f++){
+    const s=f*HOP;let e=0,dd=0,p=mono[s];
+    for(let i=0;i<W;i++){const x=mono[s+i],dx=x-p;e+=x*x;dd+=dx*dx;p=x}
+    const cf=Math.sqrt(Math.sqrt(e/W)),cd=Math.sqrt(Math.sqrt(dd/W));
+    flux[f]=Math.max(0,cf-pf)+Math.max(0,cd-pd);pf=cf;pd=cd;
+    if(f%600===599){prog(.3*f/F,'Finding hits…');await tick()}
+  }
+  const pre=new Float64Array(F+1);let gmax=0;for(let f=0;f<F;f++){pre[f+1]=pre[f]+flux[f];if(flux[f]>gmax)gmax=flux[f]}
+  const onT=[],onS=[];
+  for(let f=3;f<F-3;f++){
+    const v=flux[f];if(v<=0)continue;let ok=true;
+    for(let k=-3;k<=3;k++)if(k&&flux[f+k]>v){ok=false;break}
+    if(!ok)continue;
+    const lo=Math.max(0,f-24),hi=Math.min(F,f+25),mean=(pre[hi]-pre[lo])/(hi-lo);
+    if(v>mean*1.6+gmax*.03){onT.push((f*HOP+W-HOP/2)/sr);onS.push(v)}
+  }
+  // pitch track (melody)
+  const PH=1024,PW=2048,PF=Math.max(0,Math.floor((n-PW)/PH)),pitch=new Float32Array(PF).fill(NaN);
+  const det=PitchDetector.forFloat32Array(PW);det.minVolumeDecibels=-45;const win=new Float32Array(PW),valid=[];
+  for(let f=0;f<PF;f++){
+    win.set(mono.subarray(f*PH,f*PH+PW));
+    const [p,cl]=det.findPitch(win,sr);
+    if(cl>.88&&p>60&&p<1600){const m=12*Math.log2(p/440)+69;pitch[f]=m;valid.push(m)}
+    if(f%150===149){prog(.3+.6*f/PF,'Tracking melody…');await tick()}
+  }
+  valid.sort((x,y)=>x-y);
+  let lo=valid.length?valid[Math.floor(valid.length*.05)]:60,hi=valid.length?valid[Math.floor(valid.length*.95)]:72;
+  if(hi-lo<5)hi=lo+5;
+  prog(.92,'Finding tempo…');
+  let g=await bpmP;
+  if(!g||!isFinite(g.bpm)){ // fallback: autocorrelate hit strength
+    let best=0,bl=0;const fr=sr/HOP;
+    for(let bpm=80;bpm<=170;bpm+=.5){const lag=fr*60/bpm;let s=0;for(let f=0;f+lag<F;f+=1)s+=flux[f]*flux[Math.round(f+lag)];if(s>best){best=s;bl=bpm}}
+    g={bpm:bl||120,offset:onT.length?onT[0]%(60/(bl||120)):0};
+  }
+  prog(1,'Done');
+  let pitched=0;
+  const A={sr,dur:n/sr,bpm:g.bpm,offset:g.offset,onT:Float32Array.from(onT),onS:Float32Array.from(onS),pitch,PH,PW,lo,hi};
+  for(let i=0;i<onT.length;i++)if(!isNaN(pitchAt(A,onT[i])))pitched++;
+  A.pitchedPct=onT.length?Math.round(100*pitched/onT.length):0;
+  return A;
+}
+function pitchAt(A,t){ // median valid pitch within ~100ms after t
+  const c=Math.round(((t+.05)*A.sr-A.PW/2)/A.PH);let v=[];
+  for(let k=-2;k<=2;k++){const x=A.pitch[c+k];if(x===x)v.push(x)}
+  if(!v.length)return NaN;v.sort((x,y)=>x-y);return v[v.length>>1];
+}
+
+/* ---------- chart generation ---------- */
+function rng(seed){return()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function makeChart(A,dk,keys){
+  const D=DIFFS[dk],m=A.onT.length,rand=rng(Math.round(A.bpm*100)+keys);
+  if(m<6)return null;
+  const sorted=Float32Array.from(A.onS).sort(),thr=sorted[Math.floor((1-D.density)*(m-1))];
+  const step=60/A.bpm/D.snap,T=[],St=[];
+  for(let i=0;i<m;i++){
+    if(A.onS[i]<thr)continue;let t=A.onT[i];const s=A.onS[i];
+    const g=A.offset+Math.round((t-A.offset)/step)*step;if(Math.abs(g-t)<.04)t=g;
+    if(t<.25)continue;
+    const L=T.length-1;
+    if(L>=0&&t-T[L]<D.gap){if(s>St[L]){T[L]=t;St[L]=s}continue}
+    T.push(t);St.push(s);
+  }
+  const N=T.length,time=new Float32Array(N),lane=new Uint8Array(N);let prev=keys>>1,run=0,fromPitch=0;
+  for(let i=0;i<N;i++){
+    time[i]=T[i];const p=pitchAt(A,T[i]);let l;
+    if(p===p){l=Math.round(Math.min(1,Math.max(0,(p-A.lo)/(A.hi-A.lo)))*(keys-1));fromPitch++}
+    else{const r=rand();l=prev+(r<.3?-1:r<.6?1:r<.7?-2:r<.8?2:0)}
+    l=Math.max(0,Math.min(keys-1,l));
+    if(i&&l===prev){if(++run>=3){l=l>0&&(rand()<.5||l===keys-1)?l-1:l+1;run=0}}else run=0;
+    lane[i]=prev=l;
+  }
+  return{time,lane,n:N,fromPitch};
+}
+
+/* ---------- WebGL2 renderer: one instanced draw call per frame ---------- */
+const cv=$('cv');
+const gl=cv.getContext('webgl2',{powerPreference:'high-performance',antialias:false,alpha:false,depth:false,stencil:false,desynchronized:true,preserveDrawingBuffer:false});
+if(!gl){document.body.insertAdjacentHTML('afterbegin','<div class="ov"><div class="card">This game needs WebGL2. Try a recent Chrome, Edge, Firefox or Safari.</div></div>');throw new Error('no webgl2')}
+const VS=`#version 300 es
+layout(location=0) in vec4 a;layout(location=1) in vec4 c;layout(location=2) in vec4 s;
+uniform vec4 u;out vec2 v_uv;out vec4 v_c;out float v_st;out float v_f;
+void main(){
+ vec2 q=vec2(float(gl_VertexID&1),float(gl_VertexID>>1))*2.-1.;
+ float x=a.x+q.x*a.z;float y=clamp(a.y+q.y*a.w,-.06,1.);
+ float sc=1./(1.+y*u.w);
+ gl_Position=vec4(x*sc*u.x,u.y+(u.z-u.y)*(1.-sc)/(1.-1./(1.+u.w)),0.,1.);
+ v_uv=q;v_c=c;v_st=s.x;v_f=1.-smoothstep(.55,1.,y);}`;
+const FS=`#version 300 es
+precision mediump float;in vec2 v_uv;in vec4 v_c;in float v_st;in float v_f;out vec4 o;
+void main(){float al=v_c.a*v_f;vec3 col=v_c.rgb;
+ if(v_st>2.5)al*=1.-(v_uv.y*.5+.5);
+ else if(v_st>1.5){float r=length(v_uv);al*=smoothstep(.8,.86,r)*(1.-smoothstep(.93,1.,r));}
+ else if(v_st>.5){col*=v_uv.y<-.3?.6:1.;col=mix(col,vec3(1),smoothstep(.7,1.,v_uv.y)*.3);al*=1.-smoothstep(.94,1.,abs(v_uv.x));}
+ o=vec4(col,al);}`;
+const prog=gl.createProgram();
+for(const[t,src]of[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]]){const sh=gl.createShader(t);gl.shaderSource(sh,src);gl.compileShader(sh);gl.attachShader(prog,sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh))}
+gl.linkProgram(prog);gl.useProgram(prog);
+const uLoc=gl.getUniformLocation(prog,'u');
+const MAXI=1024,STR=12,inst=new Float32Array(MAXI*STR);
+const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+const vbo=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vbo);gl.bufferData(gl.ARRAY_BUFFER,inst.byteLength,gl.DYNAMIC_DRAW);
+for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,4,gl.FLOAT,false,STR*4,i*16);gl.vertexAttribDivisor(i,1)}
+gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.clearColor(.051,.047,.043,1);
+const HIT=-.6,TOP=.92,PERSP=1.9;
+let cnt=0,W=0,H=0,hwPx=0;
+function q(cx,cy,hw,hh,r,g,b,a,st){const o=cnt*STR;inst[o]=cx;inst[o+1]=cy;inst[o+2]=hw;inst[o+3]=hh;inst[o+4]=r;inst[o+5]=g;inst[o+6]=b;inst[o+7]=a;inst[o+8]=st;cnt++}
+function resize(){
+  const d=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*d|0;cv.height=H*d|0;gl.viewport(0,0,cv.width,cv.height);
+  hwPx=Math.min(W*.92,H*.8);gl.uniform4f(uLoc,hwPx/W,HIT,TOP,PERSP);
+  const k=$('keys');k.style.width=hwPx+'px';k.style.top=((1-(HIT+1)/2)*H+16)+'px';
+  if(!playing)draw(0);
+}
+addEventListener('resize',resize);
+
+/* ---------- game state ---------- */
+let A=null,chart=null,keys=4,keyCodes=null,laneOf={},laneCol=null,laneNotes=[],ptr=null,nState=null,firstVis=0;
+let src=null,startAt=0,aCtx=0,aPerf=0,lastAnch=0,playing=false,paused=false,raf=0,approach=1.5,cal=0;
+let score=0,combo=0,maxCombo=0,cnts=[0,0,0,0],judged=0,accSum=0,total=0;
+const pressT=new Float32Array(8).fill(-9),RING=24,rT=new Float32Array(RING).fill(-9),rL=new Uint8Array(RING);let rI=0;
+let lastProg=0,lastEnd=0;
+
+function anchor(){
+  const ts=ctx.getOutputTimestamp?ctx.getOutputTimestamp():null;let c,p;
+  if(ts&&ts.contextTime>0){c=ts.contextTime;p=ts.performanceTime}else{c=ctx.currentTime-(ctx.outputLatency||0);p=performance.now()}
+  const pred=aCtx+(p-aPerf)/1000;
+  if(!aPerf||Math.abs(pred-c)>.006){aCtx=c;aPerf=p}
+  lastAnch=p;
+}
+const songTime=(perf)=>aCtx+(perf-aPerf)/1000-startAt-cal/1000;
+
+function hsl(h){const f=n=>{const k=(n+h/30)%12;return .6-.35*Math.max(-1,Math.min(k-3,9-k,1))};return[f(0),f(8),f(4)]}
+const hex=c=>'#'+c.map(v=>Math.round(v*255).toString(16).padStart(2,'0')).join('');
+
+function startGame(){
+  const dk=S.diff;keys=S.keys;chart=makeChart(A,dk,keys);
+  if(!chart){$('astat').textContent='Not enough hits found in this song to build a chart.';return false}
+  keyCodes=KEYSETS[keys];laneOf={};keyCodes.forEach((k,i)=>laneOf[k]=i);
+  laneCol=keyCodes.map(k=>KCOL[k]);
+  const kb=$('keys');kb.innerHTML='';keyCodes.forEach((k,i)=>{const b=document.createElement('b');b.textContent=LBL[k];b.style.setProperty('--c',hex(laneCol[i]));kb.appendChild(b)});
+  const N=chart.n;laneNotes=[];for(let i=0;i<keys;i++)laneNotes.push([]);
+  for(let i=0;i<N;i++)laneNotes[chart.lane[i]].push(i);
+  ptr=new Int32Array(keys);nState=new Uint8Array(N);firstVis=0;
+  score=combo=maxCombo=judged=accSum=0;cnts=[0,0,0,0];total=N;rT.fill(-9);pressT.fill(-9);
+  approach=2.4-(S.speed-1)*.17;cal=S.cal;
+  audio();src=ctx.createBufferSource();src.buffer=BUF;src.connect(ctx.destination);
+  startAt=ctx.currentTime+LEAD;src.start(startAt);aPerf=0;anchor();
+  $('menu').hidden=$('results').hidden=$('pause').hidden=true;$('hud').hidden=false;
+  $('score').textContent='0';$('combo').textContent='';$('judge').textContent='';$('acc').textContent='';
+  playing=true;paused=false;resize();cancelAnimationFrame(raf);raf=requestAnimationFrame(frame);
+  return true;
+}
+function stopSrc(){if(src){try{src.stop()}catch(e){}src.disconnect();src=null}}
+
+function judge(L,t){
+  const arr=laneNotes[L],p=ptr[L];if(p>=arr.length)return;
+  const idx=arr[p],dt=Math.abs(chart.time[idx]-t);if(dt>WIN)return;
+  ptr[L]++;nState[idx]=1;
+  let j=2;for(let i=0;i<3;i++)if(dt<=JUDGE[i][3]){j=i;break}
+  cnts[j]++;combo++;if(combo>maxCombo)maxCombo=combo;judged++;accSum+=JUDGE[j][4];
+  score+=JUDGE[j][1]*Math.min(4,1+(combo/10|0));
+  const e=$('judge');e.textContent=JUDGE[j][0];e.style.color=JUDGE[j][2];
+  $('score').textContent=score;$('combo').textContent=combo>=3?combo:'';
+  $('acc').textContent=(100*accSum/judged).toFixed(1)+'%';
+  rT[rI]=chart.time[idx];rL[rI]=L;rI=(rI+1)%RING;
+}
+function miss(idx){
+  nState[idx]=2;cnts[3]++;combo=0;judged++;
+  const e=$('judge');e.textContent='MISS';e.style.color='#ff4d1f';$('combo').textContent='';
+  $('acc').textContent=(100*accSum/judged).toFixed(1)+'%';
+}
+
+function frame(){
+  if(!playing||paused)return;
+  raf=requestAnimationFrame(frame);
+  const pn=performance.now();if(pn-lastAnch>1000)anchor();
+  const now=songTime(pn);
+  const T=chart.time;
+  for(let L=0;L<keys;L++){
+    const arr=laneNotes[L];let p=ptr[L];
+    while(p<arr.length&&T[arr[p]]<now-WIN){miss(arr[p]);p++}
+    ptr[L]=p;
+    if(AUTO&&p<arr.length&&T[arr[p]]<=now)judge(L,T[arr[p]]);
+  }
+  while(firstVis<chart.n&&T[firstVis]<now-.25)firstVis++;
+  if(now<0)$('go').textContent=Math.ceil(-now);else if($('go').textContent)$('go').textContent='';
+  if(pn-lastProg>100){lastProg=pn;$('prog').style.transform='scaleX('+Math.max(0,Math.min(1,now/A.dur))+')'}
+  draw(now);
+  if(now>A.dur+.5||(judged>=total&&now>T[chart.n-1]+1.2))finish();
+}
+
+function draw(now){
+  cnt=0;const n=keys||4,lw=1/n;
+  q(0,.5,1.02,.5,.086,.078,.071,1,0);
+  if(playing){
+    for(let i=0;i<n;i+=2)q(-1+(2*i+1)/n,.5,lw,.5,.93,.9,.85,.03,0);
+    for(let i=0;i<=n;i++)q(-1+2*i/n,.5,.004,.5,.93,.9,.85,.14,0);
+    q(-1.02,.5,.012,.5,.93,.9,.85,.5,0);q(1.02,.5,.012,.5,.93,.9,.85,.5,0);
+    const spb=60/A.bpm;let k=Math.ceil((now-A.offset)/spb);
+    for(;;k++){const y=(A.offset+k*spb-now)/approach;if(y>1)break;if(y<0)continue;q(0,y,1,.004,.93,.9,.85,k%4===0?.28:.1,0)}
+  }
+  q(0,0,1.02,.005,1,.3,.12,1,0);
+  if(playing){
+    for(let L=0;L<n;L++){
+      const cx=-1+(2*L+1)/n,c=laneCol[L],g=Math.max(0,1-(now-pressT[L])/.16);
+      if(g>0)q(cx,.16,lw*.95,.16,c[0],c[1],c[2],g*.4,3);
+      q(cx,0,lw*.86,.03,c[0],c[1],c[2],.35+.5*g,1);
+    }
+    const T=chart.time,Ln=chart.lane;
+    for(let i=firstVis;i<chart.n;i++){
+      const y=(T[i]-now)/approach;if(y>1)break;
+      const st=nState[i];if(st===1)continue;const c=laneCol[Ln[i]];
+      if(st===2)q(-1+(2*Ln[i]+1)/n,y,lw*.8,.022,.45,.45,.5,.5,1);
+      else q(-1+(2*Ln[i]+1)/n,y,lw*.8,.022,c[0],c[1],c[2],1,1);
+    }
+    for(let i=0;i<RING;i++){const a=(now-rT[i])/.3;if(a<0||a>=1)continue;const c=laneCol[rL[i]];q(-1+(2*rL[i]+1)/n,0,.04+.1*a,.035+.05*a,c[0],c[1],c[2],1-a,2)}
+  }
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindBuffer(gl.ARRAY_BUFFER,vbo);gl.bufferSubData(gl.ARRAY_BUFFER,0,inst,0,cnt*STR);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,cnt);
+}
+
+function finish(){
+  playing=false;cancelAnimationFrame(raf);stopSrc();$('hud').hidden=true;
+  const acc=total?accSum/total:0,gr=acc>=.95?'S':acc>=.9?'A':acc>=.8?'B':acc>=.7?'C':'D';
+  $('grade').textContent=gr;
+  $('resg').innerHTML=`<div>Score<b>${score}</b></div><div>Accuracy<b>${(acc*100).toFixed(1)}%</b></div><div>Max combo<b>${maxCombo}</b></div><div>Notes<b>${total}</b></div><div>Perfect<b>${cnts[0]}</b></div><div>Great<b>${cnts[1]}</b></div><div>Good<b>${cnts[2]}</b></div><div>Miss<b>${cnts[3]}</b></div>`;
+  $('results').hidden=false;
+}
+function toMenu(){playing=false;paused=false;cancelAnimationFrame(raf);stopSrc();$('hud').hidden=true;$('pause').hidden=$('results').hidden=true;$('menu').hidden=false;draw(0)}
+async function setPause(p){
+  if(!playing||p===paused)return;paused=p;$('pause').hidden=!p;
+  if(p){await ctx.suspend()}else{await ctx.resume();aPerf=0;anchor();raf=requestAnimationFrame(frame)}
+}
+
+/* ---------- input ---------- */
+addEventListener('keydown',e=>{
+  if(e.code==='Escape'){setPause(!paused);return}
+  const L=laneOf[e.code];if(L===undefined||!playing||paused)return;
+  e.preventDefault();if(e.repeat||AUTO)return;
+  const t=songTime(e.timeStamp);pressT[L]=t;$('keys').children[L].classList.add('d');judge(L,t);
+});
+addEventListener('keyup',e=>{const L=laneOf[e.code];if(L!==undefined&&playing)$('keys').children[L].classList.remove('d')});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&playing&&!paused)setPause(true)});
+
+/* ---------- menu ---------- */
+let BUF=null;
+function refreshOpts(){
+  document.querySelectorAll('[data-d]').forEach(b=>b.classList.toggle('on',b.dataset.d===S.diff));
+  $('keysel').value=S.keys;$('keyhint').textContent=KEYSETS[S.keys].map(k=>LBL[k]).join(' ');
+  $('speed').value=S.speed;$('spv').textContent=S.speed;$('cal').value=S.cal;$('cav').textContent=S.cal;
+}
+document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{S.diff=b.dataset.d;S.keys=DIFFS[S.diff].keys;save();refreshOpts()});
+$('keysel').onchange=e=>{S.keys=+e.target.value;save();refreshOpts()};
+$('speed').oninput=e=>{S.speed=+e.target.value;save();refreshOpts()};
+$('cal').oninput=e=>{S.cal=+e.target.value;save();refreshOpts()};
+async function load(getBuf,label){
+  $('opts').hidden=true;const bar=$('abar'),fill=$('abari'),st=$('astat');bar.style.visibility='visible';
+  const prog=(f,t)=>{fill.style.width=(f*100)+'%';st.textContent=t};
+  try{
+    prog(.02,'Decoding audio…');await tick();
+    BUF=await getBuf();prog(.05,'Analyzing…');await tick();
+    A=await analyze(BUF,prog);
+    const ch=makeChart(A,S.diff,S.keys);
+    if(!ch){st.textContent='Could not find enough hits in this file. Try a song with a clearer beat.';return}
+    $('info').textContent=`${label} · ${Math.round(A.bpm)} BPM · ${A.onT.length} hits found · melody tracked on ${A.pitchedPct}% of them`;
+    st.textContent='Ready.';refreshOpts();$('opts').hidden=false;
+  }catch(err){console.error(err);st.textContent='Could not read that file: '+(err&&err.message||err)}
+}
+function pickFile(f){if(f)load(async()=>audio().decodeAudioData(await f.arrayBuffer()),f.name.replace(/\.[^.]+$/,'').slice(0,40))}
+$('file').onchange=e=>pickFile(e.target.files[0]);
+const drop=$('drop');
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');pickFile(e.dataTransfer.files[0])};
+document.body.ondragover=e=>e.preventDefault();document.body.ondrop=e=>{e.preventDefault();pickFile(e.dataTransfer.files[0])};
+$('demo').onclick=()=>load(async()=>demoSong(),'Demo song');
+$('play').onclick=startGame;
+$('retry').onclick=startGame;$('tomenu').onclick=toMenu;$('quit').onclick=toMenu;$('resume').onclick=()=>setPause(false);
+refreshOpts();resize();
+window.__nb={get stats(){return{cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch}}};
+</script>
+</body>
+</html>

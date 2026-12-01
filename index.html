@@ -141,9 +141,9 @@ const $=id=>document.getElementById(id);
 const KEYSETS={3:['KeyD','Space','KeyJ'],4:['KeyS','KeyD','KeyJ','KeyK'],5:['KeyS','KeyD','Space','KeyJ','KeyK'],6:['KeyA','KeyS','KeyD','KeyJ','KeyK','KeyL'],7:['KeyA','KeyS','KeyD','Space','KeyJ','KeyK','KeyL']};
 const LBL={KeyA:'A',KeyS:'S',KeyD:'D',Space:'␣',KeyJ:'J',KeyK:'K',KeyL:'L'};
 const DIFFS={easy:{keys:3,density:.30,gap:.30,snap:2},normal:{keys:4,density:.5,gap:.22,snap:2},hard:{keys:5,density:.75,gap:.16,snap:4},expert:{keys:6,density:.95,gap:.12,snap:4},insane:{keys:7,density:1,gap:.09,snap:4}};
-const JUDGE=[['PERFECT',300,'#ece6d8',.045,1],['GREAT',200,'#7fb7a4',.09,.7],['GOOD',100,'#f2b134',.15,.4]];
+const JUDGE=[['PERFECT',300,'#ece6d8',.032,1],['GREAT',200,'#7fb7a4',.065,.65],['GOOD',100,'#f2b134',.105,.3]];
 const KCOL={KeyA:[1,.30,.12],KeyL:[1,.30,.12],KeyS:[.95,.69,.2],KeyK:[.95,.69,.2],KeyD:[.50,.72,.64],KeyJ:[.50,.72,.64],Space:[.93,.90,.85]};
-const WIN=.15,LEAD=2.2,BH=512,NB=6,MAXC=8;
+const WIN=.105,LEAD=2.2,BH=512,NB=6,MAXC=8;
 const params=new URLSearchParams(location.search),AUTO=params.has('auto'),SIGNAL=params.get('signal');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),tick=()=>sleep(0);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -437,7 +437,7 @@ addEventListener('resize',resize);
 /* ---------- game state ---------- */
 let A=null,BUF=null,SONG=null,chart=null,keys=4,keyCodes=null,laneOf={},laneCol=null,laneNotes=[],ptr=null,nState=null,firstVis=0;
 let src=null,startAt=0,aCtx=0,aPerf=0,lastAnch=0,playing=false,paused=false,raf=0,approach=1.5,cal=0;
-let score=0,combo=0,maxCombo=0,cnts=[0,0,0,0],judged=0,accSum=0,total=0;
+let score=0,combo=0,maxCombo=0,cnts=[0,0,0,0],judged=0,accSum=0,total=0,wrong=0;
 const pressT=new Float32Array(8).fill(-9),hitT=new Float32Array(8).fill(-9),RING=24,rT=new Float32Array(RING).fill(-9),rL=new Uint8Array(RING);let rI=0;
 let lastProg=0,lastPn=0;
 // dynamic visuals
@@ -462,7 +462,7 @@ function startGame(ch,T0){ // T0: performance.now()-timeline moment that song po
   const N=ch.n;laneNotes=[];for(let i=0;i<keys;i++)laneNotes.push([]);
   for(let i=0;i<N;i++)laneNotes[ch.lane[i]].push(i);
   ptr=new Int32Array(keys);nState=new Uint8Array(N);firstVis=0;
-  score=combo=maxCombo=judged=accSum=0;cnts=[0,0,0,0];total=N;rT.fill(-9);pressT.fill(-9);hitT.fill(-9);pl.fill(0);barV.fill(0);kick=flash=shx=shy=0;
+  score=combo=maxCombo=judged=accSum=wrong=0;cnts=[0,0,0,0];total=N;rT.fill(-9);pressT.fill(-9);hitT.fill(-9);pl.fill(0);barV.fill(0);kick=flash=shx=shy=0;
   approach=2.4-(S.speed-1)*.17;cal=S.cal;
   audio();src=ctx.createBufferSource();src.buffer=BUF;src.connect(ctx.destination);
   aPerf=0;anchor();startAt=aCtx+((T0||performance.now()+LEAD*1000)-aPerf)/1000;
@@ -477,25 +477,34 @@ function stopSrc(){if(src){try{src.stop()}catch(e){}src.disconnect();src=null}}
 
 function spawn(L,n){for(let i=0;i<n;i++){const k=pI;pI=(pI+1)%PN;px[k]=-1+(2*L+1)/keys+(Math.random()-.5)*.08;py[k]=.01;pvx[k]=(Math.random()-.5)*.7;pvy[k]=.5+Math.random()*.9;pl[k]=1;pc[k]=L}}
 function judge(L,t){
-  const arr=laneNotes[L],p=ptr[L];if(p>=arr.length)return;
-  const idx=arr[p],dt=Math.abs(chart.time[idx]-t);if(dt>WIN)return;
+  const arr=laneNotes[L],p=ptr[L];if(p>=arr.length)return false;
+  const idx=arr[p],dt=Math.abs(chart.time[idx]-t);if(dt>WIN)return false;
   ptr[L]++;nState[idx]=1;
   let j=2;for(let i=0;i<3;i++)if(dt<=JUDGE[i][3]){j=i;break}
   cnts[j]++;combo++;if(combo>maxCombo)maxCombo=combo;judged++;accSum+=JUDGE[j][4];
   score+=JUDGE[j][1]*Math.min(4,1+(combo/10|0));
   const e=$('judge');e.textContent=JUDGE[j][0];e.style.color=JUDGE[j][2];
   $('score').textContent=score;$('combo').textContent=combo>=3?combo:'';
-  $('acc').textContent=(100*accSum/judged).toFixed(1)+'%';
+  $('acc').textContent=(100*accSum/(judged+wrong)).toFixed(1)+'%';
   const tn=chart.time[idx];rT[rI]=tn;rL[rI]=L;rI=(rI+1)%RING;hitT[L]=tn;
   spawn(L,j===0?9:j===1?6:3);
   const amp=.003*(1+Math.min(1.5,combo/40))*(j===0?1.2:.7);shx+=(Math.random()-.5)*2*amp;shy+=(Math.random()-.5)*2*amp;
   if(combo%25===0){flash=1;shy+=.012}
+  return true;
 }
 function miss(idx){
   nState[idx]=2;cnts[3]++;combo=0;judged++;
   const e=$('judge');e.textContent='MISS';e.style.color='#ff4d1f';$('combo').textContent='';
-  $('acc').textContent=(100*accSum/judged).toFixed(1)+'%';
+  $('acc').textContent=(100*accSum/(judged+wrong)).toFixed(1)+'%';
   shy-=.012;flash=Math.max(flash,.35);
+}
+function press(L,t){ // a key press: hit, or a wrong-button miss
+  if(judge(L,t))return;
+  let bl=-1,bi=-1,bd=WIN;
+  for(let M=0;M<keys;M++){if(M===L)continue;const a=laneNotes[M],p=ptr[M];if(p<a.length){const d=Math.abs(chart.time[a[p]]-t);if(d<=bd){bd=d;bl=M;bi=a[p]}}}
+  if(bl>=0){ptr[bl]++;miss(bi);return} // wrong key while another lane's note was due: that note is lost
+  wrong++;combo=0;const e=$('judge');e.textContent='WRONG KEY';e.style.color='#ff4d1f';$('combo').textContent='';
+  $('acc').textContent=(100*accSum/(judged+wrong)).toFixed(1)+'%';shy-=.008;
 }
 
 function frame(){
@@ -574,9 +583,9 @@ function draw(now,dt){
 
 function finish(){
   playing=false;cancelAnimationFrame(raf);stopSrc();$('hud').hidden=true;
-  const acc=total?accSum/total:0,gr=acc>=.95?'S':acc>=.9?'A':acc>=.8?'B':acc>=.7?'C':'D';
+  const acc=total?accSum/(total+wrong):0,gr=acc>=.95?'S':acc>=.9?'A':acc>=.8?'B':acc>=.7?'C':'D';
   $('grade').textContent=gr;
-  $('resg').innerHTML=`<div>Score<b>${score}</b></div><div>Accuracy<b>${(acc*100).toFixed(1)}%</b></div><div>Max combo<b>${maxCombo}</b></div><div>Notes<b>${total}</b></div><div>Perfect<b>${cnts[0]}</b></div><div>Great<b>${cnts[1]}</b></div><div>Good<b>${cnts[2]}</b></div><div>Miss<b>${cnts[3]}</b></div>`;
+  $('resg').innerHTML=`<div>Score<b>${score}</b></div><div>Accuracy<b>${(acc*100).toFixed(1)}%</b></div><div>Max combo<b>${maxCombo}</b></div><div>Notes<b>${total}</b></div><div>Perfect<b>${cnts[0]}</b></div><div>Great<b>${cnts[1]}</b></div><div>Good<b>${cnts[2]}</b></div><div>Miss<b>${cnts[3]}</b></div><div>Stray keys<b>${wrong}</b></div>`;
   $('retry').hidden=MP.on;$('tolobby').hidden=!MP.on;$('rank').hidden=!MP.on;
   $('results').hidden=false;
   if(MP.on){MP.done=true;netTick(1e12,true);renderBoard()}
@@ -596,7 +605,7 @@ addEventListener('keydown',e=>{
   if(e.code==='Escape'){setPause(!paused);return}
   const L=laneOf[e.code];if(L===undefined||!playing||paused)return;
   e.preventDefault();if(e.repeat||AUTO)return;
-  const t=songTime(e.timeStamp);pressT[L]=t;$('keys').children[L].classList.add('d');judge(L,t);
+  const t=songTime(e.timeStamp);pressT[L]=t;$('keys').children[L].classList.add('d');press(L,t);
 });
 addEventListener('keyup',e=>{const L=laneOf[e.code];if(L!==undefined&&playing)$('keys').children[L].classList.remove('d')});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&playing&&!paused)setPause(true)});
@@ -820,7 +829,7 @@ $('tolobby').onclick=()=>{$('results').hidden=true;MP.inGame=false;MP.done=false
 
 refreshOpts();resize();renderRecent();
 window.__lab={analyze,makeChart,monoOf,CP};
-window.__nb={get stats(){return{cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch,mp:MP.on,role:MP.role,ready:MP.ready,off:MP.off,board:MP.board}},get code(){return MP.code}};
+window.__nb={probe(){const n=songTime(performance.now());return{now:n,codes:keyCodes,d:laneNotes.map((a,L)=>ptr[L]<a.length?chart.time[a[ptr[L]]]-n:null)}},get stats(){return{wrong,combo,cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch,mp:MP.on,role:MP.role,ready:MP.ready,off:MP.off,board:MP.board}},get code(){return MP.code}};
 </script>
 </body>
 </html>

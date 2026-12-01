@@ -104,7 +104,7 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
     <div class="row"><span>03 / Note speed <b id="spv"></b></span><input type="range" id="speed" min="1" max="10" step="1"></div>
     <div class="row"><span>04 / Audio offset <b id="cav"></b> ms · raise if notes feel early</span><input type="range" id="cal" min="-150" max="150" step="5"></div>
     <div class="row"><span>05 / Melody engine</span><select id="engine"><option value="1">AI · accurate (1.2 MB download, once)</option><option value="0">Built-in · fast</option></select></div>
-    <div class="row"><span>06 / Chart focus <b id="fov"></b></span><input type="range" id="follow" min="0" max="100" step="10"></div>
+    <div class="row"><span>06 / Chart follows</span><select id="mode"><option value="auto">Auto · drums, then loudest instrument</option><option value="drums">Drums only</option><option value="melody">Melody only</option></select></div>
     <p id="info"></p>
     <button id="play" class="big on">Play solo</button>
     <button id="host" class="big">Host a room</button>
@@ -150,7 +150,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms)),tick=()=>sleep(0);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 /* ---------- settings ---------- */
-const S={diff:'normal',keys:4,speed:6,cal:0,follow:70,accurate:true,name:''};
+const S={diff:'normal',keys:4,speed:6,cal:0,mode:'auto',accurate:true,name:''};
 try{Object.assign(S,JSON.parse(localStorage.getItem('nb')||'{}'))}catch(e){}
 if(!S.name)S.name='P'+(10+Math.random()*89|0);
 const save=()=>{try{localStorage.setItem('nb',JSON.stringify(S))}catch(e){}};
@@ -253,6 +253,15 @@ function peaksOf(flux,sr){
   }
   return{T,S};
 }
+function attacksOf(flux,sr){ // lenient: any clear local jump in energy counts as an attack (soft notes included)
+  const F=flux.length,pre=new Float64Array(F+1),T=[],St=[];for(let f=0;f<F;f++)pre[f+1]=pre[f]+flux[f];
+  for(let f=3;f<F-3;f++){
+    const v=flux[f];if(v<=0)continue;let ok=true;for(let k=-3;k<=3;k++)if(k&&flux[f+k]>v){ok=false;break}
+    if(!ok)continue;const lo=Math.max(0,f-24),hi=Math.min(F,f+25);
+    if(v>1.5*(pre[hi]-pre[lo])/(hi-lo)){T.push((f*FH+FW-FH/2)/sr);St.push(v)}
+  }
+  return{T,S:St};
+}
 async function bpMelody(buf,prog){ // Spotify Basic Pitch (lazy-loaded): polyphonic audio -> note events, then pick the melody line
   const bp=await import('./bp.js');
   const oc=new OfflineAudioContext(1,Math.ceil(buf.duration*22050),22050),sr=oc.createBufferSource();
@@ -264,22 +273,22 @@ async function bpMelody(buf,prog){ // Spotify Basic Pitch (lazy-loaded): polypho
   const notes=bp.noteFramesToTime(bp.addPitchBendsToNoteEvents(co,bp.outputToNotesPoly(fr,on,.3,.3,5)));
   // skyline: of notes that start together, keep the highest one that is nearly as loud as the loudest; bass/sub range ignored
   const c=notes.filter(n=>n.pitchMidi>=52&&n.pitchMidi<=92&&n.durationSeconds>=.05).sort((a,b)=>a.startTimeSeconds-b.startTimeSeconds);
-  const T=[],P=[],S=[];
+  const T=[],P=[],S=[],Dd=[];
   for(let i=0;i<c.length;){
     let j=i,mx=0;while(j<c.length&&c[j].startTimeSeconds-c[i].startTimeSeconds<.06){if(c[j].amplitude>mx)mx=c[j].amplitude;j++}
     let pick=c[i];for(let k=i;k<j;k++)if(c[k].amplitude>=mx*.5&&c[k].pitchMidi>pick.pitchMidi)pick=c[k];
-    T.push(pick.startTimeSeconds);P.push(pick.pitchMidi);S.push(pick.amplitude);i=j;
+    T.push(pick.startTimeSeconds);P.push(pick.pitchMidi);S.push(pick.amplitude);Dd.push(pick.durationSeconds);i=j;
   }
-  return{T,P,S};
+  return{T,P,S,D:Dd};
 }
 async function analyze(buf,prog){
   const {PitchDetector,guess}=await loadLibs();
   const sr=buf.sampleRate,n=buf.length,mono=monoOf(buf);
   const bpmP=guess(buf).catch(()=>null); // runs in its own worker, in parallel
   const fR=await fluxOf(mono,prog,0,.15,'Finding beats…'),R=peaksOf(fR,sr);
-  let mT,mS,mP,lo,hi,ai=false,pitch=new Float32Array(0),PH=1024,PW=2048,onP=new Float32Array(0);
+  let mT,mS,mP,mD,lo,hi,ai=false,pitch=new Float32Array(0),PH=1024,PW=2048,onP=new Float32Array(0);
   if(S.accurate){
-    try{const m=await bpMelody(buf,prog);if(m.T.length>=6){mT=Float32Array.from(m.T);mS=Float32Array.from(m.S);mP=Float32Array.from(m.P);ai=true}}
+    try{const m=await bpMelody(buf,prog);if(m.T.length>=6){mT=Float32Array.from(m.T);mS=Float32Array.from(m.S);mP=Float32Array.from(m.P);mD=Float32Array.from(m.D);ai=true}}
     catch(e){console.warn('Basic Pitch unavailable, using built-in melody finder',e);prog(.15,'AI melody unavailable — using built-in finder…')}
   }
   if(!ai){ // built-in: melody-band hits + pitch of the new note at each hit (+ pitchy track as fallback)
@@ -293,8 +302,9 @@ async function analyze(buf,prog){
       if(cl>.85&&p>180&&p<1900)pitch[f]=12*Math.log2(p/440)+69;
       if(f%150===149){prog(.3+.6*f/PF,'Tracking melody…');await tick()}
     }
-    mT=Float32Array.from(M.T);mS=Float32Array.from(M.S);mP=Float32Array.from(M.T,t=>onsetPitch(mid,sr,t));
+    mT=Float32Array.from(M.T);mS=Float32Array.from(M.S);mP=Float32Array.from(M.T,t=>onsetPitch(mid,sr,t));mD=new Float32Array(mT.length).fill(.25);
   }
+  const gm=bandpass(mono,sr,150,3000),gA=attacksOf(await fluxOf(gm,prog,.86,.9,'Checking attacks…'),sr);
   const vp=Array.from(mP).filter(x=>x===x).sort((a,b)=>a-b);
   lo=vp.length?vp[Math.floor(vp.length*.05)]:60;hi=vp.length?vp[Math.floor(vp.length*.95)]:72;if(hi-lo<5)hi=lo+5;
   prog(.92,'Finding tempo…');
@@ -307,7 +317,9 @@ async function analyze(buf,prog){
   prog(.97,'Mapping spectrum…');await tick();
   const bands=bandsOf(mono,sr);
   prog(1,'Done');
-  const A={v:3,ai,sr,dur:n/sr,bpm:g.bpm,offset:g.offset,onT:Float32Array.from(R.T),onS:Float32Array.from(R.S),onP,mT,mS,mP,pitch,PH,PW,lo,hi,bands};
+  const onK=new Uint8Array(R.T.length),onU=new Float32Array(R.T.length);
+  for(let i=0;i<R.T.length;i++){onsetKind(mono,sr,R.T[i]);onK[i]=KD;onU[i]=KU}
+  const A={v:7,gT:Float32Array.from(gA.T),gS:Float32Array.from(gA.S),mD,onK,onU,ai,sr,dur:n/sr,bpm:g.bpm,offset:g.offset,onT:Float32Array.from(R.T),onS:Float32Array.from(R.S),onP,mT,mS,mP,pitch,PH,PW,lo,hi,bands};
   let pitched=0;for(let i=0;i<mT.length;i++)if(!isNaN(pitchAt(A,mT[i])))pitched++;
   A.pitchedPct=mT.length?Math.round(100*pitched/mT.length):0;
   return A;
@@ -341,6 +353,24 @@ function onsetPitch(x,sr,t){
   }
   return best>0&&best/(sum/cnt)>3.2?bm:NaN;
 }
+let KD=0,KU=.5;
+function onsetKind(x,sr,t){ // is this onset a drum hit (flat/low-heavy spectrum) or a pitched note (harmonic)? KD=1 drum; KU=spectral position 0(low)..1(high)
+  fftMag(x,Math.round((t-.02)*sr)-WL,mPre);fftMag(x,Math.round((t-.01)*sr),mPost);
+  let tot=0,ws=0,low=0,high=0;
+  for(let k=0;k<FN/2;k++){
+    const f=k*sr/FN;let d=0;
+    if(f>=30&&f<=12000){d=Math.max(0,mPost[k]-mPre[k]);tot+=d;ws+=d*Math.log2(f);if(f<200)low+=d;else if(f>3000)high+=d}
+    mDiff[k]=d;
+  }
+  KU=tot>0?Math.max(0,Math.min(1,(ws/tot-Math.log2(60))/(Math.log2(9000)-Math.log2(60)))):.5;
+  let best=0,sum=0,cnt=0;
+  for(let m=40;m<=88;m+=.5){
+    const f0=440*Math.pow(2,(m-69)/12);let sal=0;
+    for(let h=1;h<=5;h++){const k=Math.round(h*f0*FN/sr);if(k>=FN/2-2)break;sal+=Math.max(mDiff[k-1],mDiff[k],mDiff[k+1])/Math.sqrt(h)}
+    sum+=sal;cnt++;if(sal>best)best=sal;
+  }
+  KD=(tot<=0||low/tot>.35||high/tot>.35||best/(sum/cnt)<2.2)?1:0; // new energy low (kick) or high (snare/hat) or not harmonic = drum
+}
 function pitchAt(A,t){ // pitch of the melody note at t (NaN for kick/snare-only hits so they just hold their lane)
   const T=A.mT;if(!T||!T.length)return NaN;
   let lo=0,hi=T.length-1;while(lo<hi){const m=(lo+hi)>>1;if(T[m]<t)lo=m+1;else hi=m}
@@ -356,50 +386,82 @@ function trackedPitch(A,t){
 
 /* ---------- chart generation ---------- */
 const CP={wc:.4};
-function expertOf(A,follow){ // the "Expert" master transcription: every playable note with a normalised pitch-contour position u in [0,1]
-  if(A._ex&&A._ex.f===follow)return A._ex;
+function expertOf(A,mode){ // Expert master: follow the DRUMS while they play; when they drop out, follow the loudest pitched instrument
+  if(A._ex&&A._ex.m===mode)return A._ex;
   const rand=rng(Math.round(A.bpm*100)+7);
-  const mx=a=>{let m=1e-9;for(let i=0;i<a.length;i++)if(a[i]>m)m=a[i];return m},mM=mx(A.mS),rM=mx(A.onS);
-  const C=[];
-  for(let i=0;i<A.mT.length;i++)C.push([A.mT[i],follow*A.mS[i]/mM,1]);
-  for(let i=0;i<A.onT.length;i++)C.push([A.onT[i],(1-follow)*A.onS[i]/rM,0]);
-  C.sort((a,b)=>a[0]-b[0]);
-  const mt=[],ms=[];
-  for(const c of C){const L=mt.length-1;if(L>=0&&c[0]-mt[L]<.05){ms[L]+=c[1];if(c[2])mt[L]=c[0]}else{mt.push(c[0]);ms.push(c[1])}}
-  const step=60/A.bpm/4,spb=60/A.bpm,T=[],St=[];
-  for(let i=0;i<mt.length;i++){
-    let t=mt[i];const s=ms[i],g=A.offset+Math.round((t-A.offset)/step)*step;if(Math.abs(g-t)<.04)t=g;
-    if(t<.25)continue;const L=T.length-1;
-    if(L>=0&&t-T[L]<.09){if(s>St[L]){T[L]=t;St[L]=s}continue}
-    T.push(t);St.push(s);
+  const norm=(T,S,win)=>{const out=new Float32Array(T.length);let lo=0,hi=0;
+    for(let i=0;i<T.length;i++){while(T[lo]<T[i]-win)lo++;while(hi<T.length&&T[hi]<=T[i]+win)hi++;let m=1e-9;for(let k=lo;k<hi;k++)if(S[k]>m)m=S[k];out[i]=S[i]/m}return out};
+  // drum events
+  const dT=[],dS=[],dU=[];for(let i=0;i<A.onT.length;i++)if(A.onK[i]){dT.push(A.onT[i]);dS.push(A.onS[i]);dU.push(A.onU[i])}
+  const dN=norm(dT,dS,2);
+  // pitched events: merge vibrato/echo repeats of the same pitch, then keep only notes that stand out from their surroundings
+  const attackAt=t=>{const G=A.gT;if(!G||!G.length)return -1;let lo=0,hi=G.length-1;while(lo<hi){const m=(lo+hi)>>1;if(G[m]<t)lo=m+1;else hi=m}let b=-1,bd=.06;for(let k=Math.max(0,lo-1);k<=lo;k++){const d=Math.abs(G[k]-t);if(d<bd){bd=d;b=k}}return b};
+  const gs=Array.from(A.gS||[]).sort((x,y)=>x-y),floor=gs.length?.1*gs[Math.floor(gs.length*.9)]:0; // floor tied to this song's attack scale
+  const pT=[],pS=[],pP=[];let ref=null; // ref = loudest recently accepted note
+  for(let i=0;i<A.mT.length;i++){
+    const t=A.mT[i],p=A.mP[i],ak=attackAt(t);
+    if(ak<0)continue; // sustained/vibrato/pad re-triggers have no fresh attack: not a playable note
+    if(A.gS[ak]<floor)continue; // near-silence wiggle, not a note
+    const a=A.gS[ak]; // loudness = measured size of the attack (the AI's own amplitude saturates)
+    if(ref){
+      const ringing=t<ref.t+ref.d+.1;
+      if(ringing&&a<.6*ref.a)continue; // quieter than the note still ringing: echo / harmonic / chord tone / vibrato split
+      const pc=Math.abs(((p-ref.p)%12+12)%12);
+      if(ringing&&(pc<1||pc>11)&&a<ref.a)continue; // same pitch class while it rings: octave or retrigger ghost
+    }
+    pT.push(t);pS.push(a);pP.push(p);ref={t,a,p,d:A.mD?A.mD[i]:.25};
   }
-  const N=T.length,U=new Float32Array(N),Wt=new Float32Array(N),span=Math.max(5,A.hi-A.lo);
+  // where are drums actually playing? (>=4 solid hits within +-1 s)
+  const strong=[];for(let i=0;i<dT.length;i++)if(dN[i]>=.3)strong.push(dT[i]);
+  const hasDrums=strong.length>=8;
+  const active=t=>{if(!hasDrums)return false;let lo=0,hi=strong.length;while(lo<hi){const m=(lo+hi)>>1;if(strong[m]<t-1)lo=m+1;else hi=m}let c=0;for(let k=lo;k<strong.length&&strong[k]<=t+1;k++)c++;return c>=4};
+  const near=t=>{if(!hasDrums)return false;let lo=0,hi=strong.length;while(lo<hi){const m=(lo+hi)>>1;if(strong[m]<t-1.2)lo=m+1;else hi=m}return lo<strong.length&&strong[lo]<=t+1.2};
+  const ev=[]; // [t, strength, isDrum, u/pitch]
+  for(let i=0;i<dT.length;i++){if(dN[i]<.25||mode==='melody')continue;if(mode==='drums'||active(dT[i]))ev.push([dT[i],dN[i],1,dU[i]])}
+  // pitched notes only matter where they lead (drumless stretches, or melody-only mode); judge them against each other, not against loud drum-section notes
+  const pi=[];for(let i=0;i<pT.length;i++)if(mode==='melody'||!hasDrums||(mode==='auto'&&!near(pT[i])))pi.push(i);
+  const pN=norm(pi.map(i=>pT[i]),pi.map(i=>pS[i]),2.5);
+  const gate=mode==='melody'?.4:.65; // melody-only is the whole chart, so be permissive; in Auto only clearly leading notes count
+  pi.forEach((i,k)=>{if(pN[k]>=gate)ev.push([pT[i],pN[k],0,pP[i]])});
+  ev.sort((a,b)=>a[0]-b[0]);
+  const fused=[];for(const e of ev){const L=fused.length-1;if(L>=0&&e[0]-fused[L][0]<.05){if(e[1]>fused[L][1]||e[2]&&!fused[L][2])fused[L]=e}else fused.push(e)}
+  const spb=60/A.bpm,step=spb/4,T=[],St=[],E=[];
+  for(const e of fused){
+    let t=e[0];const g=A.offset+Math.round((t-A.offset)/step)*step;if(Math.abs(g-t)<.04)t=g;
+    if(t<.25)continue;const L=T.length-1;
+    if(L>=0&&t-T[L]<.09){if(e[1]>St[L]){T[L]=t;St[L]=e[1];E[L]=e}continue}
+    T.push(t);St.push(e[1]);E.push(e);
+  }
+  const N=T.length,U=new Float32Array(N),Wt=new Float32Array(N),K=new Uint8Array(N),span=Math.max(5,A.hi-A.lo);
   let u=.5,pPrev=NaN,tPrev=-9,fromPitch=0;
   for(let i=0;i<N;i++){
-    const ph=(((T[i]-A.offset)/spb)%1+1)%1,e=Math.min(ph,1-ph);
-    Wt[i]=e<.06?1:Math.abs(ph-.5)<.06?.6:Math.min(Math.abs(ph-.25),Math.abs(ph-.75))<.06?.3:0;
-    const p=pitchAt(A,T[i]);
-    if(p===p){
+    const ph=(((T[i]-A.offset)/spb)%1+1)%1,ed=Math.min(ph,1-ph);
+    Wt[i]=ed<.06?1:Math.abs(ph-.5)<.06?.6:Math.min(Math.abs(ph-.25),Math.abs(ph-.75))<.06?.3:0;
+    const e=E[i];K[i]=e[2];
+    if(e[2]){u=e[3];pPrev=NaN}                       // drum hit: lane from where its energy sits (kick low ... hats high)
+    else{const p=e[3];                               // pitched note: follow the melody contour
       const abs=Math.max(0,Math.min(1,(p-A.lo)/span));
-      if(pPrev===pPrev&&T[i]-tPrev<2){
-        let d=p-pPrev;const o=d-12*Math.round(d/12);if(Math.abs(d)>6&&Math.abs(o)<2.2)d=o;
-        u=CP.wc*Math.max(0,Math.min(1,u+d/span))+(1-CP.wc)*abs;
-      }else u=abs;
-      pPrev=p;tPrev=T[i];fromPitch++;
-    }else u=Math.max(0,Math.min(1,u+(rand()-.5)*.2));
+      if(pPrev===pPrev&&T[i]-tPrev<2){let d=p-pPrev;const o=d-12*Math.round(d/12);if(Math.abs(d)>6&&Math.abs(o)<2.2)d=o;u=CP.wc*Math.max(0,Math.min(1,u+d/span))+(1-CP.wc)*abs}else u=abs;
+      pPrev=p;tPrev=T[i];fromPitch++}
     U[i]=u;
   }
-  return A._ex={f:follow,T,St,U,Wt,N,fromPitch};
+  return A._ex={m:mode,T,St,U,Wt,K,N,fromPitch};
 }
-function makeChart(A,dk,keys,follow){ // Guitar-Hero style: reduce the Expert master to this difficulty, then quantise its contour to the lane count
-  follow=follow==null?.7:follow;
-  const X=expertOf(A,follow),D=DIFFS[dk],rand=rng(Math.round(A.bpm*100)+keys);
+function makeChart(A,dk,keys,mode){ // Guitar-Hero style: reduce the Expert master to this difficulty, then quantise its contour to the lane count
+  mode=mode||'auto';
+  const X=expertOf(A,mode),D=DIFFS[dk],rand=rng(Math.round(A.bpm*100)+keys);
   if(X.N<6)return null;
   const pr=new Float32Array(X.N);for(let i=0;i<X.N;i++)pr[i]=X.St[i]+.6*X.Wt[i];
-  const thr=Float32Array.from(pr).sort()[Math.floor((1-D.density)*(X.N-1))];
+  // thin each 2-second window to this difficulty's density (sparse windows keep everything they have)
+  const keep=new Uint8Array(X.N);
+  for(let a=0;a<X.N;){
+    let b=a;const w=Math.floor(X.T[a]/2);while(b<X.N&&Math.floor(X.T[b]/2)===w)b++;
+    const n=b-a,k=n<=3?n:Math.max(1,Math.round(n*D.density)),ord=[];for(let i=a;i<b;i++)ord.push(i);
+    ord.sort((x,y)=>pr[y]-pr[x]);for(let j=0;j<k;j++)keep[ord[j]]=1;a=b;
+  }
   const idx=[];
   for(let i=0;i<X.N;i++){
-    if(pr[i]<thr)continue;if(D.snap===2&&X.Wt[i]<.6)continue;
+    if(!keep[i])continue;if(D.snap===2&&X.K[i]&&X.Wt[i]<.6)continue; // easy/normal: drum hits on the beat only; melody notes are never forced onto the grid
     const L=idx.length-1;
     if(L>=0&&X.T[i]-X.T[idx[L]]<D.gap){if(pr[i]>pr[idx[L]])idx[L]=i;continue}
     idx.push(i);
@@ -638,13 +700,13 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&playing&&!
 function refreshOpts(){
   document.querySelectorAll('[data-d]').forEach(b=>b.classList.toggle('on',b.dataset.d===S.diff));
   $('keysel').value=S.keys;$('keyhint').textContent=KEYSETS[S.keys].map(k=>LBL[k]).join(' ');
-  $('speed').value=S.speed;$('spv').textContent=S.speed;$('cal').value=S.cal;$('cav').textContent=S.cal;$('engine').value=S.accurate?'1':'0';$('follow').value=S.follow;$('fov').textContent=S.follow+'% melody · '+(100-S.follow)+'% rhythm';$('pname').value=S.name;
+  $('speed').value=S.speed;$('spv').textContent=S.speed;$('cal').value=S.cal;$('cav').textContent=S.cal;$('engine').value=S.accurate?'1':'0';$('mode').value=S.mode;$('pname').value=S.name;
 }
 document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{S.diff=b.dataset.d;S.keys=DIFFS[S.diff].keys;save();refreshOpts()});
 $('keysel').onchange=e=>{S.keys=+e.target.value;save();refreshOpts()};
 $('speed').oninput=e=>{S.speed=+e.target.value;save();refreshOpts()};
 $('engine').onchange=e=>{S.accurate=e.target.value==='1';save();refreshOpts()};
-$('follow').oninput=e=>{S.follow=+e.target.value;save();refreshOpts()};
+$('mode').onchange=e=>{S.mode=e.target.value;save();refreshOpts()};
 $('cal').oninput=e=>{S.cal=+e.target.value;save();refreshOpts()};
 $('pname').oninput=e=>{S.name=e.target.value.trim().slice(0,14)||S.name;save()};
 const mb=n=>(n/1048576).toFixed(1)+' MB';
@@ -670,11 +732,11 @@ async function openSong(o){ // o: {id,name,bytes?,demo?}
       if(!bytes)throw new Error('song missing from cache');
       prog(.04,'Decoding audio…');await tick();
       BUF=await ctx.decodeAudioData(bytes.slice(0));
-      if(rec&&rec.A&&rec.A.v===3&&rec.A.onT&&rec.A.ai===!!S.accurate){A=rec.A;prog(1,'Loaded from this browser — no re-analysis needed')}
+      if(rec&&rec.A&&rec.A.v===7&&rec.A.onT&&rec.A.ai===!!S.accurate){A=rec.A;prog(1,'Loaded from this browser — no re-analysis needed')}
       else{prog(.06,'Analyzing…');await tick();A=await analyze(BUF,prog);await cachePut(o.id,o.name,bytes,A)}
       SONG={id:o.id,name:o.name,bytes};
     }
-    if(!makeChart(A,S.diff,S.keys,S.follow/100)){st.textContent='Could not find enough hits in this file. Try a song with a clearer beat.';return}
+    if(!makeChart(A,S.diff,S.keys,S.mode)){st.textContent='Could not find enough hits in this file. Try a song with a clearer beat.';return}
     $('info').textContent=`${SONG.name.slice(0,40)} · ${Math.round(A.bpm)} BPM · ${A.onT.length} hits found · ${A.ai?'AI melody':'melody'}: ${A.mT.length} notes, pitch locked on ${A.pitchedPct}%`;
     if(!st.textContent.startsWith('Loaded'))st.textContent='Ready.';
     refreshOpts();$('opts').hidden=false;
@@ -687,7 +749,7 @@ drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragle
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');pickFile(e.dataTransfer.files[0])};
 document.body.ondragover=e=>e.preventDefault();document.body.ondrop=e=>{e.preventDefault();pickFile(e.dataTransfer.files[0])};
 $('demo').onclick=()=>openSong({demo:true});
-$('play').onclick=()=>startGame(makeChart(A,S.diff,S.keys,S.follow/100));
+$('play').onclick=()=>startGame(makeChart(A,S.diff,S.keys,S.mode));
 $('retry').onclick=()=>startGame(lastChart);$('tomenu').onclick=toMenu;$('quit').onclick=toMenu;$('resume').onclick=()=>setPause(false);
 
 /* ---------- multiplayer (WebRTC via PeerJS, star topology: host streams the song, everyone plays the host's chart) ---------- */
@@ -728,7 +790,7 @@ async function hostRoom(){
   for(let i=0;i<6;i++){code=genCode();try{peer=await openPeer(Peer,'nbt-'+code);break}catch(e){if(e.type!=='unavailable-id')throw e}}
   if(!peer)throw new Error('could not reserve a room code');
   Object.assign(MP,{on:true,role:'host',peer,code,conns:new Map(),board:[],inGame:false,done:false});
-  lastHostChart=makeChart(A,S.diff,S.keys,S.follow/100);
+  lastHostChart=makeChart(A,S.diff,S.keys,S.mode);
   peer.on('connection',c=>{
     c.on('open',()=>{
       if(MP.inGame||MP.conns.size>=7){c.send({t:'full'});setTimeout(()=>c.close(),300);return}
@@ -847,7 +909,7 @@ $('start').onclick=hostStart;$('leave').onclick=()=>leaveRoom();
 $('copy').onclick=()=>{try{navigator.clipboard.writeText(location.origin+location.pathname+'?room='+MP.code);$('copy').textContent='copied ✓'}catch(e){}};
 document.querySelectorAll('[data-ld]').forEach(b=>b.onclick=()=>{
   if(MP.role!=='host')return;S.diff=b.dataset.ld;S.keys=DIFFS[S.diff].keys;save();refreshOpts();
-  lastHostChart=makeChart(A,S.diff,S.keys,S.follow/100);bcast(hostMeta());lobbyRender();
+  lastHostChart=makeChart(A,S.diff,S.keys,S.mode);bcast(hostMeta());lobbyRender();
 });
 $('tolobby').onclick=()=>{$('results').hidden=true;MP.inGame=false;MP.done=false;stopSrc();showLobby();if(MP.role==='guest'&&MP.hostConn)MP.hostConn.send({t:'ready'});else lobbyRender()};
 {const r=params.get('room');if(r){$('jcode').value=r.toUpperCase().slice(0,5);$('astat').textContent='Room code filled in — press Join.'}}

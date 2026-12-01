@@ -439,6 +439,7 @@ function expertOf(A,mode){ // Expert master: follow the DRUMS while they play; w
     Wt[i]=ed<.06?1:Math.abs(ph-.5)<.06?.6:Math.min(Math.abs(ph-.25),Math.abs(ph-.75))<.06?.3:0;
     const e=E[i];K[i]=e[2];
     if(e[2]){u=e[3];pPrev=NaN}                       // drum hit: lane from where its energy sits (kick low ... hats high)
+    else if(!(e[3]===e[3])){u=Math.max(0,Math.min(1,u+(rand()-.5)*.1))} // pitch unreadable: stay near the previous lane
     else{const p=e[3];                               // pitched note: follow the melody contour
       const abs=Math.max(0,Math.min(1,(p-A.lo)/span));
       if(pPrev===pPrev&&T[i]-tPrev<2){let d=p-pPrev;const o=d-12*Math.round(d/12);if(Math.abs(d)>6&&Math.abs(o)<2.2)d=o;u=CP.wc*Math.max(0,Math.min(1,u+d/span))+(1-CP.wc)*abs}else u=abs;
@@ -467,8 +468,11 @@ function makeChart(A,dk,keys,mode){ // Guitar-Hero style: reduce the Expert mast
     idx.push(i);
   }
   const N=idx.length,time=new Float32Array(N),lane=new Uint8Array(N);let run=0,prevL=-1;
+  // spread lanes evenly: rank this chart's notes by pitch/brightness position and map the ranks across the lanes (order is kept, but every lane gets used)
+  const ord=Array.from({length:N},(_,k)=>k).sort((a,b)=>X.U[idx[a]]-X.U[idx[b]]),rk=new Float32Array(N);
+  for(let a=0;a<N;){let b=a+1;while(b<N&&X.U[idx[ord[b]]]===X.U[idx[ord[a]]])b++;const r=(a+b-1)/2/Math.max(1,N-1);for(let j=a;j<b;j++)rk[ord[j]]=r;a=b}
   for(let k=0;k<N;k++){
-    const i=idx[k];time[k]=X.T[i];let l=Math.round(X.U[i]*(keys-1));
+    const i=idx[k];time[k]=X.T[i];let l=Math.min(keys-1,Math.floor(rk[k]*keys));
     if(l===prevL){if(++run>=4){l=l>0&&(rand()<.5||l===keys-1)?l-1:l+1;run=0}}else run=0;
     lane[k]=prevL=l;
   }

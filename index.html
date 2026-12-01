@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>Notebeat</title>
+<title>Super Rhytym WOWZAH 30000</title>
 <style>
 :root{--bg:#0d0c0b;--panel:#161412;--line:#2c2825;--fg:#ece6d8;--dim:#8c8578;--ac:#ff4d1f;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--disp:"Arial Narrow","Helvetica Neue",Impact,system-ui,sans-serif}
 *{box-sizing:border-box}
@@ -75,6 +75,8 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
 #board div:first-child b{color:var(--ac)}
 #rcode{color:var(--ac);font-style:normal;letter-spacing:.06em}
 #lobby h1{font-size:54px}
+#menu h1{font-size:clamp(28px,8.2vw,54px);line-height:.9;white-space:nowrap}
+#menu h1 i{display:block}
 #lstat{margin:10px 0 0;color:var(--dim);min-height:18px;font-size:12px;text-transform:uppercase;letter-spacing:.08em}
 .res b.go{color:var(--ac)}
 </style>
@@ -88,7 +90,7 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
 </div>
 
 <div id="menu" class="ov"><div class="card">
-  <h1>Note<i>beat</i></h1>
+  <h1>Super Rhytym<i>WOWZAH 30000</i></h1>
   <p class="sub">Feed it a track. It finds the BPM + melody. You play it.</p>
   <label class="drop" id="drop"><input type="file" id="file" accept="audio/*" hidden><span>▼ Drop a track here or click to browse · mp3 wav ogg m4a</span></label>
   <div id="recent"></div>

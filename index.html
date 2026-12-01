@@ -103,7 +103,8 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
     <div class="row"><span>02 / Keys</span><select id="keysel"><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option></select><em id="keyhint"></em></div>
     <div class="row"><span>03 / Note speed <b id="spv"></b></span><input type="range" id="speed" min="1" max="10" step="1"></div>
     <div class="row"><span>04 / Audio offset <b id="cav"></b> ms · raise if notes feel early</span><input type="range" id="cal" min="-150" max="150" step="5"></div>
-    <div class="row"><span>05 / Chart focus <b id="fov"></b></span><input type="range" id="follow" min="0" max="100" step="10"></div>
+    <div class="row"><span>05 / Melody engine</span><select id="engine"><option value="1">AI · accurate (1.2 MB download, once)</option><option value="0">Built-in · fast</option></select></div>
+    <div class="row"><span>06 / Chart focus <b id="fov"></b></span><input type="range" id="follow" min="0" max="100" step="10"></div>
     <p id="info"></p>
     <button id="play" class="big on">Play solo</button>
     <button id="host" class="big">Host a room</button>
@@ -149,7 +150,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms)),tick=()=>sleep(0);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 /* ---------- settings ---------- */
-const S={diff:'normal',keys:4,speed:6,cal:0,follow:70,name:''};
+const S={diff:'normal',keys:4,speed:6,cal:0,follow:70,accurate:true,name:''};
 try{Object.assign(S,JSON.parse(localStorage.getItem('nb')||'{}'))}catch(e){}
 if(!S.name)S.name='P'+(10+Math.random()*89|0);
 const save=()=>{try{localStorage.setItem('nb',JSON.stringify(S))}catch(e){}};
@@ -252,26 +253,50 @@ function peaksOf(flux,sr){
   }
   return{T,S};
 }
+async function bpMelody(buf,prog){ // Spotify Basic Pitch (lazy-loaded): polyphonic audio -> note events, then pick the melody line
+  const bp=await import('./bp.js');
+  const oc=new OfflineAudioContext(1,Math.ceil(buf.duration*22050),22050),sr=oc.createBufferSource();
+  sr.buffer=buf;sr.connect(oc.destination);sr.start();
+  const rb=await oc.startRendering();
+  const model=new bp.BasicPitch(new URL('./bp-model/model.json',location.href).href);
+  const fr=[],on=[],co=[];
+  await model.evaluateModel(rb,(f,o,c)=>{for(const x of f)fr.push(x);for(const x of o)on.push(x);for(const x of c)co.push(x)},p=>prog(.15+.7*p,'Transcribing melody (AI)…'));
+  const notes=bp.noteFramesToTime(bp.addPitchBendsToNoteEvents(co,bp.outputToNotesPoly(fr,on,.3,.3,5)));
+  // skyline: of notes that start together, keep the highest one that is nearly as loud as the loudest; bass/sub range ignored
+  const c=notes.filter(n=>n.pitchMidi>=52&&n.pitchMidi<=92&&n.durationSeconds>=.05).sort((a,b)=>a.startTimeSeconds-b.startTimeSeconds);
+  const T=[],P=[],S=[];
+  for(let i=0;i<c.length;){
+    let j=i,mx=0;while(j<c.length&&c[j].startTimeSeconds-c[i].startTimeSeconds<.06){if(c[j].amplitude>mx)mx=c[j].amplitude;j++}
+    let pick=c[i];for(let k=i;k<j;k++)if(c[k].amplitude>=mx*.5&&c[k].pitchMidi>pick.pitchMidi)pick=c[k];
+    T.push(pick.startTimeSeconds);P.push(pick.pitchMidi);S.push(pick.amplitude);i=j;
+  }
+  return{T,P,S};
+}
 async function analyze(buf,prog){
   const {PitchDetector,guess}=await loadLibs();
   const sr=buf.sampleRate,n=buf.length,mono=monoOf(buf);
   const bpmP=guess(buf).catch(()=>null); // runs in its own worker, in parallel
-  // rhythm hits (whole mix: kicks, snares) and melody hits (200-2000 Hz only)
   const fR=await fluxOf(mono,prog,0,.15,'Finding beats…'),R=peaksOf(fR,sr);
-  const mid=bandpass(mono,sr,200,2000);
-  const fM=await fluxOf(mid,prog,.15,.3,'Finding melody notes…'),M=peaksOf(fM,sr);
-  // melody pitch track on the isolated band
-  const PH=1024,PW=2048,PF=Math.max(0,Math.floor((n-PW)/PH)),pitch=new Float32Array(PF).fill(NaN);
-  const det=PitchDetector.forFloat32Array(PW);det.minVolumeDecibels=-45;const win=new Float32Array(PW),valid=[];
-  for(let f=0;f<PF;f++){
-    win.set(mid.subarray(f*PH,f*PH+PW));
-    const [p,cl]=det.findPitch(win,sr);
-    if(cl>.85&&p>180&&p<1900){const m=12*Math.log2(p/440)+69;pitch[f]=m;valid.push(m)}
-    if(f%150===149){prog(.3+.6*f/PF,'Tracking melody…');await tick()}
+  let mT,mS,mP,lo,hi,ai=false,pitch=new Float32Array(0),PH=1024,PW=2048,onP=new Float32Array(0);
+  if(S.accurate){
+    try{const m=await bpMelody(buf,prog);if(m.T.length>=6){mT=Float32Array.from(m.T);mS=Float32Array.from(m.S);mP=Float32Array.from(m.P);ai=true}}
+    catch(e){console.warn('Basic Pitch unavailable, using built-in melody finder',e);prog(.15,'AI melody unavailable — using built-in finder…')}
   }
-  valid.sort((x,y)=>x-y);
-  let lo=valid.length?valid[Math.floor(valid.length*.05)]:60,hi=valid.length?valid[Math.floor(valid.length*.95)]:72;
-  if(hi-lo<5)hi=lo+5;
+  if(!ai){ // built-in: melody-band hits + pitch of the new note at each hit (+ pitchy track as fallback)
+    const mid=bandpass(mono,sr,200,2000);
+    const fM=await fluxOf(mid,prog,.15,.3,'Finding melody notes…'),M=peaksOf(fM,sr);
+    const PF=Math.max(0,Math.floor((n-PW)/PH));pitch=new Float32Array(PF).fill(NaN);
+    const det=PitchDetector.forFloat32Array(PW);det.minVolumeDecibels=-45;const win=new Float32Array(PW);
+    for(let f=0;f<PF;f++){
+      win.set(mid.subarray(f*PH,f*PH+PW));
+      const [p,cl]=det.findPitch(win,sr);
+      if(cl>.85&&p>180&&p<1900)pitch[f]=12*Math.log2(p/440)+69;
+      if(f%150===149){prog(.3+.6*f/PF,'Tracking melody…');await tick()}
+    }
+    mT=Float32Array.from(M.T);mS=Float32Array.from(M.S);mP=Float32Array.from(M.T,t=>onsetPitch(mid,sr,t));
+  }
+  const vp=Array.from(mP).filter(x=>x===x).sort((a,b)=>a-b);
+  lo=vp.length?vp[Math.floor(vp.length*.05)]:60;hi=vp.length?vp[Math.floor(vp.length*.95)]:72;if(hi-lo<5)hi=lo+5;
   prog(.92,'Finding tempo…');
   let g=await bpmP;
   if(!g||!isFinite(g.bpm)){
@@ -282,10 +307,9 @@ async function analyze(buf,prog){
   prog(.97,'Mapping spectrum…');await tick();
   const bands=bandsOf(mono,sr);
   prog(1,'Done');
-  const mP=Float32Array.from(M.T,t=>onsetPitch(mid,sr,t)),onP=Float32Array.from(R.T,t=>onsetPitch(mid,sr,t));
-  const A={v:2,mP,onP,sr,dur:n/sr,bpm:g.bpm,offset:g.offset,onT:Float32Array.from(R.T),onS:Float32Array.from(R.S),mT:Float32Array.from(M.T),mS:Float32Array.from(M.S),pitch,PH,PW,lo,hi,bands};
-  let pitched=0;for(let i=0;i<M.T.length;i++)if(!isNaN(pitchAt(A,M.T[i])))pitched++;
-  A.pitchedPct=M.T.length?Math.round(100*pitched/M.T.length):0;
+  const A={v:3,ai,sr,dur:n/sr,bpm:g.bpm,offset:g.offset,onT:Float32Array.from(R.T),onS:Float32Array.from(R.S),onP,mT,mS,mP,pitch,PH,PW,lo,hi,bands};
+  let pitched=0;for(let i=0;i<mT.length;i++)if(!isNaN(pitchAt(A,mT[i])))pitched++;
+  A.pitchedPct=mT.length?Math.round(100*pitched/mT.length):0;
   return A;
 }
 /* pitch of the NEW note at an onset: spectrum right after minus spectrum right before cancels sustained chords/bass, then harmonic salience picks the note */
@@ -614,11 +638,12 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&playing&&!
 function refreshOpts(){
   document.querySelectorAll('[data-d]').forEach(b=>b.classList.toggle('on',b.dataset.d===S.diff));
   $('keysel').value=S.keys;$('keyhint').textContent=KEYSETS[S.keys].map(k=>LBL[k]).join(' ');
-  $('speed').value=S.speed;$('spv').textContent=S.speed;$('cal').value=S.cal;$('cav').textContent=S.cal;$('follow').value=S.follow;$('fov').textContent=S.follow+'% melody · '+(100-S.follow)+'% rhythm';$('pname').value=S.name;
+  $('speed').value=S.speed;$('spv').textContent=S.speed;$('cal').value=S.cal;$('cav').textContent=S.cal;$('engine').value=S.accurate?'1':'0';$('follow').value=S.follow;$('fov').textContent=S.follow+'% melody · '+(100-S.follow)+'% rhythm';$('pname').value=S.name;
 }
 document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{S.diff=b.dataset.d;S.keys=DIFFS[S.diff].keys;save();refreshOpts()});
 $('keysel').onchange=e=>{S.keys=+e.target.value;save();refreshOpts()};
 $('speed').oninput=e=>{S.speed=+e.target.value;save();refreshOpts()};
+$('engine').onchange=e=>{S.accurate=e.target.value==='1';save();refreshOpts()};
 $('follow').oninput=e=>{S.follow=+e.target.value;save();refreshOpts()};
 $('cal').oninput=e=>{S.cal=+e.target.value;save();refreshOpts()};
 $('pname').oninput=e=>{S.name=e.target.value.trim().slice(0,14)||S.name;save()};
@@ -645,12 +670,12 @@ async function openSong(o){ // o: {id,name,bytes?,demo?}
       if(!bytes)throw new Error('song missing from cache');
       prog(.04,'Decoding audio…');await tick();
       BUF=await ctx.decodeAudioData(bytes.slice(0));
-      if(rec&&rec.A&&rec.A.v===2&&rec.A.onT){A=rec.A;prog(1,'Loaded from this browser — no re-analysis needed')}
+      if(rec&&rec.A&&rec.A.v===3&&rec.A.onT&&rec.A.ai===!!S.accurate){A=rec.A;prog(1,'Loaded from this browser — no re-analysis needed')}
       else{prog(.06,'Analyzing…');await tick();A=await analyze(BUF,prog);await cachePut(o.id,o.name,bytes,A)}
       SONG={id:o.id,name:o.name,bytes};
     }
     if(!makeChart(A,S.diff,S.keys,S.follow/100)){st.textContent='Could not find enough hits in this file. Try a song with a clearer beat.';return}
-    $('info').textContent=`${SONG.name.slice(0,40)} · ${Math.round(A.bpm)} BPM · ${A.onT.length} hits found · melody locked on ${A.pitchedPct}% of melody notes`;
+    $('info').textContent=`${SONG.name.slice(0,40)} · ${Math.round(A.bpm)} BPM · ${A.onT.length} hits found · ${A.ai?'AI melody':'melody'}: ${A.mT.length} notes, pitch locked on ${A.pitchedPct}%`;
     if(!st.textContent.startsWith('Loaded'))st.textContent='Ready.';
     refreshOpts();$('opts').hidden=false;
   }catch(err){console.error(err);st.textContent='Could not read that file: '+(err&&err.message||err)}
@@ -828,7 +853,7 @@ $('tolobby').onclick=()=>{$('results').hidden=true;MP.inGame=false;MP.done=false
 {const r=params.get('room');if(r){$('jcode').value=r.toUpperCase().slice(0,5);$('astat').textContent='Room code filled in — press Join.'}}
 
 refreshOpts();resize();renderRecent();
-window.__lab={analyze,makeChart,monoOf,CP};
+window.__lab={analyze,makeChart,monoOf,CP,S};
 window.__nb={probe(){const n=songTime(performance.now());return{now:n,codes:keyCodes,d:laneNotes.map((a,L)=>ptr[L]<a.length?chart.time[a[ptr[L]]]-n:null)}},get stats(){return{wrong,combo,cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch,mp:MP.on,role:MP.role,ready:MP.ready,off:MP.off,board:MP.board}},get code(){return MP.code}};
 </script>
 </body>

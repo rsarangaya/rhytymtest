@@ -1,1 +1,1 @@
-{"name":"build","private":true,"type":"module","dependencies":{"esbuild":"^0.28.2","peerjs":"^1.5.5","pitchy":"^4.1.0","web-audio-beat-detector":"^8.2.39"}}
+{"name":"build","private":true,"type":"module","dependencies":{"@spotify/basic-pitch":"^1.0.1","esbuild":"^0.28.2","peerjs":"^1.5.5","pitchy":"^4.1.0","web-audio-beat-detector":"^8.2.39"}}

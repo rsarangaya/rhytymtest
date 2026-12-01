@@ -105,6 +105,7 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
     <div class="row"><span>04 / Audio offset <b id="cav"></b> ms · raise if notes feel early</span><input type="range" id="cal" min="-150" max="150" step="5"></div>
     <div class="row"><span>05 / Melody engine</span><select id="engine"><option value="1">AI · accurate (1.2 MB download, once)</option><option value="0">Built-in · fast</option></select></div>
     <div class="row"><span>06 / Chart follows</span><select id="mode"><option value="auto">Auto · drums, then loudest instrument</option><option value="drums">Drums only</option><option value="melody">Melody only</option></select></div>
+    <div class="row"><span>07 / Timing window</span><select id="timing"><option value="relaxed">Relaxed · ±32 / 65 / 105 ms</option><option value="strict">Strict · ±24 / 48 / 78 ms</option><option value="brutal">Brutal · ±16 / 34 / 55 ms</option></select></div>
     <p id="info"></p>
     <button id="play" class="big on">Play solo</button>
     <button id="host" class="big">Host a room</button>
@@ -144,13 +145,15 @@ const LBL={KeyA:'A',KeyS:'S',KeyD:'D',Space:'␣',KeyJ:'J',KeyK:'K',KeyL:'L'};
 const DIFFS={easy:{keys:3,density:.30,gap:.30,snap:2},normal:{keys:4,density:.5,gap:.22,snap:2},hard:{keys:5,density:.75,gap:.16,snap:4},expert:{keys:6,density:.95,gap:.12,snap:4},insane:{keys:7,density:1,gap:.09,snap:4}};
 const JUDGE=[['PERFECT',300,'#ece6d8',.032,1],['GREAT',200,'#7fb7a4',.065,.65],['GOOD',100,'#f2b134',.105,.3]];
 const KCOL={KeyA:[1,.30,.12],KeyL:[1,.30,.12],KeyS:[.95,.69,.2],KeyK:[.95,.69,.2],KeyD:[.50,.72,.64],KeyJ:[.50,.72,.64],Space:[.93,.90,.85]};
-const WIN=.105,LEAD=2.2,BH=512,NB=6,MAXC=8;
+let WIN=.078;const LEAD=2.2,BH=512,NB=6,MAXC=8;
+const TM={relaxed:[.032,.065,.105],strict:[.024,.048,.078],brutal:[.016,.034,.055]}; // perfect/great/good half-windows in seconds
+function setTiming(n){const w=TM[n]||TM.strict;for(let i=0;i<3;i++)JUDGE[i][3]=w[i];WIN=w[2]}
 const params=new URLSearchParams(location.search),AUTO=params.has('auto'),SIGNAL=params.get('signal');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)),tick=()=>sleep(0);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 /* ---------- settings ---------- */
-const S={diff:'normal',keys:4,speed:6,cal:0,mode:'auto',accurate:true,name:''};
+const S={diff:'normal',keys:4,speed:6,cal:0,mode:'auto',accurate:true,timing:'strict',name:''};
 try{Object.assign(S,JSON.parse(localStorage.getItem('nb')||'{}'))}catch(e){}
 if(!S.name)S.name='P'+(10+Math.random()*89|0);
 const save=()=>{try{localStorage.setItem('nb',JSON.stringify(S))}catch(e){}};
@@ -304,7 +307,9 @@ async function analyze(buf,prog){
     }
     mT=Float32Array.from(M.T);mS=Float32Array.from(M.S);mP=Float32Array.from(M.T,t=>onsetPitch(mid,sr,t));mD=new Float32Array(mT.length).fill(.25);
   }
-  const gm=bandpass(mono,sr,150,3000),gA=attacksOf(await fluxOf(gm,prog,.86,.9,'Checking attacks…'),sr);
+  const gm=bandpass(mono,sr,150,3000),env=new Float32Array(Math.floor(n/FH));
+  for(let f=0;f<env.length;f++){let e=0;for(let i=f*FH,E=i+FH;i<E;i++)e+=gm[i]*gm[i];env[f]=Math.sqrt(e/FH)}
+  const gA=attacksOf(await fluxOf(gm,prog,.86,.9,'Checking attacks…'),sr);
   const vp=Array.from(mP).filter(x=>x===x).sort((a,b)=>a-b);
   lo=vp.length?vp[Math.floor(vp.length*.05)]:60;hi=vp.length?vp[Math.floor(vp.length*.95)]:72;if(hi-lo<5)hi=lo+5;
   prog(.92,'Finding tempo…');
@@ -319,7 +324,7 @@ async function analyze(buf,prog){
   prog(1,'Done');
   const onK=new Uint8Array(R.T.length),onU=new Float32Array(R.T.length);
   for(let i=0;i<R.T.length;i++){onsetKind(mono,sr,R.T[i]);onK[i]=KD;onU[i]=KU}
-  const A={v:7,gT:Float32Array.from(gA.T),gS:Float32Array.from(gA.S),mD,onK,onU,ai,sr,dur:n/sr,bpm:g.bpm,offset:g.offset,onT:Float32Array.from(R.T),onS:Float32Array.from(R.S),onP,mT,mS,mP,pitch,PH,PW,lo,hi,bands};
+  const A={v:8,env,gT:Float32Array.from(gA.T),gS:Float32Array.from(gA.S),mD,onK,onU,ai,sr,dur:n/sr,bpm:g.bpm,offset:g.offset,onT:Float32Array.from(R.T),onS:Float32Array.from(R.S),onP,mT,mS,mP,pitch,PH,PW,lo,hi,bands};
   let pitched=0;for(let i=0;i<mT.length;i++)if(!isNaN(pitchAt(A,mT[i])))pitched++;
   A.pitchedPct=mT.length?Math.round(100*pitched/mT.length):0;
   return A;
@@ -385,6 +390,18 @@ function trackedPitch(A,t){
 }
 
 /* ---------- chart generation ---------- */
+function sustainOf(A,t,aStr){ // how long does the note that starts at t really keep sounding? (melody-band energy stays above 45% of its peak, until the next attack)
+  const E=A.env;if(!E||!E.length)return 0;const h=FH/A.sr,f0=Math.max(0,Math.floor(t/h));let pk=0;
+  for(let k=0;k<8&&f0+k<E.length;k++)if(E[f0+k]>pk)pk=E[f0+k];
+  if(pk<1e-5)return 0;
+  let f=f0+8;const maxF=Math.min(E.length,f0+Math.floor(3.5/h));
+  while(f<maxF&&E[f]>=.45*pk)f++;
+  let end=f*h;const G=A.gT;
+  if(G&&G.length){let lo=0,hi=G.length-1;while(lo<hi){const m=(lo+hi)>>1;if(G[m]<t+.3)lo=m+1;else hi=m}
+    for(let k=lo;k<G.length&&G[k]<t+3.6;k++)if(G[k]>t+.3&&A.gS[k]>=.35*aStr){if(G[k]-.06<end)end=G[k]-.06;break} // only a real attack ends the note, not a noise wiggle
+  }
+  return Math.max(0,end-t);
+}
 const CP={wc:.4};
 function expertOf(A,mode){ // Expert master: follow the DRUMS while they play; when they drop out, follow the loudest pitched instrument
   if(A._ex&&A._ex.m===mode)return A._ex;
@@ -417,12 +434,12 @@ function expertOf(A,mode){ // Expert master: follow the DRUMS while they play; w
   const active=t=>{if(!hasDrums)return false;let lo=0,hi=strong.length;while(lo<hi){const m=(lo+hi)>>1;if(strong[m]<t-1)lo=m+1;else hi=m}let c=0;for(let k=lo;k<strong.length&&strong[k]<=t+1;k++)c++;return c>=4};
   const near=t=>{if(!hasDrums)return false;let lo=0,hi=strong.length;while(lo<hi){const m=(lo+hi)>>1;if(strong[m]<t-1.2)lo=m+1;else hi=m}return lo<strong.length&&strong[lo]<=t+1.2};
   const ev=[]; // [t, strength, isDrum, u/pitch]
-  for(let i=0;i<dT.length;i++){if(dN[i]<.25||mode==='melody')continue;if(mode==='drums'||active(dT[i]))ev.push([dT[i],dN[i],1,dU[i]])}
+  for(let i=0;i<dT.length;i++){if(dN[i]<.25||mode==='melody')continue;if(mode==='drums'||active(dT[i]))ev.push([dT[i],dN[i],1,dU[i],0])}
   // pitched notes only matter where they lead (drumless stretches, or melody-only mode); judge them against each other, not against loud drum-section notes
   const pi=[];for(let i=0;i<pT.length;i++)if(mode==='melody'||!hasDrums||(mode==='auto'&&!near(pT[i])))pi.push(i);
   const pN=norm(pi.map(i=>pT[i]),pi.map(i=>pS[i]),2.5);
   const gate=mode==='melody'?.4:.65; // melody-only is the whole chart, so be permissive; in Auto only clearly leading notes count
-  pi.forEach((i,k)=>{if(pN[k]>=gate)ev.push([pT[i],pN[k],0,pP[i]])});
+  pi.forEach((i,k)=>{if(pN[k]>=gate)ev.push([pT[i],pN[k],0,pP[i],near(pT[i])?0:sustainOf(A,pT[i],pS[i])])}); // holds only where no drums muddy the energy
   ev.sort((a,b)=>a[0]-b[0]);
   const fused=[];for(const e of ev){const L=fused.length-1;if(L>=0&&e[0]-fused[L][0]<.05){if(e[1]>fused[L][1]||e[2]&&!fused[L][2])fused[L]=e}else fused.push(e)}
   const spb=60/A.bpm,step=spb/4,T=[],St=[],E=[];
@@ -432,12 +449,12 @@ function expertOf(A,mode){ // Expert master: follow the DRUMS while they play; w
     if(L>=0&&t-T[L]<.09){if(e[1]>St[L]){T[L]=t;St[L]=e[1];E[L]=e}continue}
     T.push(t);St.push(e[1]);E.push(e);
   }
-  const N=T.length,U=new Float32Array(N),Wt=new Float32Array(N),K=new Uint8Array(N),span=Math.max(5,A.hi-A.lo);
+  const N=T.length,U=new Float32Array(N),Wt=new Float32Array(N),K=new Uint8Array(N),Dur=new Float32Array(N),span=Math.max(5,A.hi-A.lo);
   let u=.5,pPrev=NaN,tPrev=-9,fromPitch=0;
   for(let i=0;i<N;i++){
     const ph=(((T[i]-A.offset)/spb)%1+1)%1,ed=Math.min(ph,1-ph);
     Wt[i]=ed<.06?1:Math.abs(ph-.5)<.06?.6:Math.min(Math.abs(ph-.25),Math.abs(ph-.75))<.06?.3:0;
-    const e=E[i];K[i]=e[2];
+    const e=E[i];K[i]=e[2];Dur[i]=e[4]||0;
     if(e[2]){u=e[3];pPrev=NaN}                       // drum hit: lane from where its energy sits (kick low ... hats high)
     else if(!(e[3]===e[3])){u=Math.max(0,Math.min(1,u+(rand()-.5)*.1))} // pitch unreadable: stay near the previous lane
     else{const p=e[3];                               // pitched note: follow the melody contour
@@ -446,7 +463,7 @@ function expertOf(A,mode){ // Expert master: follow the DRUMS while they play; w
       pPrev=p;tPrev=T[i];fromPitch++}
     U[i]=u;
   }
-  return A._ex={m:mode,T,St,U,Wt,K,N,fromPitch};
+  return A._ex={m:mode,T,St,U,Wt,K,Dur,N,fromPitch};
 }
 function makeChart(A,dk,keys,mode){ // Guitar-Hero style: reduce the Expert master to this difficulty, then quantise its contour to the lane count
   mode=mode||'auto';
@@ -476,7 +493,18 @@ function makeChart(A,dk,keys,mode){ // Guitar-Hero style: reduce the Expert mast
     if(l===prevL){if(++run>=4){l=l>0&&(rand()<.5||l===keys-1)?l-1:l+1;run=0}}else run=0;
     lane[k]=prevL=l;
   }
-  return{time,lane,n:N,keys,fromPitch:X.fromPitch};
+  // held notes: only genuinely sustained instrument notes (never drum hits), >=0.5 s, never running into another note in the same lane, max two at once
+  const hold=new Float32Array(N);
+  for(let k=0;k<N;k++){const i=idx[k];if(!X.K[i]&&X.Dur[i]>=.5)hold[k]=Math.min(3.5,X.Dur[i])}
+  const ends=[];
+  for(let k=0;k<N;k++){
+    if(!hold[k])continue;
+    let end=time[k]+hold[k];
+    for(let j=k+1;j<N&&time[j]<end;j++)if(lane[j]===lane[k]){end=time[j]-.12;break}
+    hold[k]=end-time[k]>=.5?end-time[k]:0;
+    if(hold[k]){while(ends.length&&ends[0]<=time[k])ends.shift();if(ends.length>=2)hold[k]=0;else{ends.push(time[k]+hold[k]);ends.sort((a,b)=>a-b)}}
+  }
+  return{time,lane,hold,n:N,keys,fromPitch:X.fromPitch};
 }
 
 /* ---------- WebGL2 renderer: one instanced draw call per frame ---------- */
@@ -490,23 +518,41 @@ uniform vec4 u;uniform vec4 u2;out vec2 v_uv;out vec4 v_c;out float v_st;out flo
 void main(){
  vec2 q=vec2(float(gl_VertexID&1),float(gl_VertexID>>1))*2.-1.;
  v_uv=q;v_c=c;v_st=s.x;
- if(s.x>3.5){gl_Position=vec4(a.x+q.x*a.z,a.y+q.y*a.w,0.,1.);v_f=1.;return;}
+ if(s.x>3.5&&s.x<5.5){gl_Position=vec4(a.x+q.x*a.z,a.y+q.y*a.w,0.,1.);v_f=1.;return;}
  float x=a.x+q.x*a.z;float y=clamp(a.y+q.y*a.w,-.06,1.);
  float sc=1./(1.+y*u.w);
  gl_Position=vec4(x*sc*u.x*(1.+u2.z)+u2.x,u.y+(u.z-u.y)*(1.-sc)/(1.-1./(1.+u.w))+u2.y,0.,1.);
  v_f=1.-smoothstep(.55,1.,y);}`;
 const FS=`#version 300 es
-precision mediump float;in vec2 v_uv;in vec4 v_c;in float v_st;in float v_f;out vec4 o;
+precision mediump float;uniform sampler2D tx;in vec2 v_uv;in vec4 v_c;in float v_st;in float v_f;out vec4 o;
 void main(){float al=v_c.a*v_f;vec3 col=v_c.rgb;
- if(v_st>4.5)al*=1.-(v_uv.y*.5+.5)*.6;
+ if(v_st>6.5){al*=1.-smoothstep(.5,1.,abs(v_uv.x));col=mix(col,vec3(1.),.2*(1.-abs(v_uv.x)));}
+ else if(v_st>5.5){al*=texture(tx,v_uv*.5+.5).a;} // receptor: poop outline
+ else if(v_st>4.5)al*=1.-(v_uv.y*.5+.5)*.6;
  else if(v_st>3.5){}
  else if(v_st>2.5)al*=1.-(v_uv.y*.5+.5);
  else if(v_st>1.5){float r=length(v_uv);al*=smoothstep(.8,.86,r)*(1.-smoothstep(.93,1.,r));}
- else if(v_st>.5){col*=v_uv.y<-.3?.6:1.;col=mix(col,vec3(1),smoothstep(.7,1.,v_uv.y)*.3);al*=1.-smoothstep(.94,1.,abs(v_uv.x));}
+ else if(v_st>.5){vec4 t=texture(tx,v_uv*.5+.5);al*=t.r;col*=t.g*1.2;col=mix(col,vec3(.06,.05,.05),t.b);} // the note: a little poop
  o=vec4(col,al);}`;
 const prog=gl.createProgram();
 for(const[t,src]of[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]]){const sh=gl.createShader(t);gl.shaderSource(sh,src);gl.compileShader(sh);gl.attachShader(prog,sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh))}
 gl.linkProgram(prog);gl.useProgram(prog);
+{ // bake the poop silhouette once (R mask, G shading, B eyes, A outline) so the shader only does one lookup
+  const PT=128,px8=new Uint8Array(PT*PT*4),sm=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t)};
+  const sdE=(x,y,cx,cy,rx,ry)=>(Math.hypot((x-cx)/rx,(y-cy)/ry)-1)*Math.min(rx,ry);
+  const smin=(a,b,k)=>{const h=Math.max(0,Math.min(1,.5+.5*(b-a)/k));return b*(1-h)+a*h-k*h*(1-h)};
+  for(let j=0;j<PT;j++)for(let i=0;i<PT;i++){
+    const x=(i+.5)/PT*2-1,y=(j+.5)/PT*2-1;
+    let d=sdE(x,y,0,-.5,.96,.45);d=smin(d,sdE(x,y,0,.02,.72,.38),.12);d=smin(d,sdE(x,y,0,.5,.5,.32),.1);d=smin(d,sdE(x,y,.1,.8,.2,.17),.08);
+    const mask=1-sm(-.015,.035,d),sheen=sm(.3,0,Math.hypot(x+.4,(y-.1)*1.6)),shade=Math.min(1.2,.7+.3*sm(-1,1,y)+.2*sheen);
+    const eye=1-sm(.09,.12,Math.min(Math.hypot(x+.26,y+.04),Math.hypot(x-.26,y+.04))),ring=1-sm(0,.06,Math.abs(d+.03)-.03);
+    const o=(j*PT+i)*4;px8[o]=mask*255;px8[o+1]=shade/1.2*255;px8[o+2]=eye*255;px8[o+3]=Math.max(ring,.2*mask)*255;
+  }
+  const tex=gl.createTexture();gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,PT,PT,0,gl.RGBA,gl.UNSIGNED_BYTE,px8);gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+}
 const uLoc=gl.getUniformLocation(prog,'u'),u2Loc=gl.getUniformLocation(prog,'u2');
 const MAXI=1024,STR=12,inst=new Float32Array(MAXI*STR);
 const vao=gl.createVertexArray();gl.bindVertexArray(vao);
@@ -526,10 +572,11 @@ addEventListener('resize',resize);
 
 /* ---------- game state ---------- */
 let A=null,BUF=null,SONG=null,chart=null,keys=4,keyCodes=null,laneOf={},laneCol=null,laneNotes=[],ptr=null,nState=null,firstVis=0;
+let hold=null,held=null,nW=null,holdAcc=0,lastJ={n:'',dt:0};const down=new Uint8Array(8);
 let src=null,startAt=0,aCtx=0,aPerf=0,lastAnch=0,playing=false,paused=false,raf=0,approach=1.5,cal=0;
 let score=0,combo=0,maxCombo=0,cnts=[0,0,0,0],judged=0,accSum=0,total=0,wrong=0;
 const pressT=new Float32Array(8).fill(-9),hitT=new Float32Array(8).fill(-9),RING=24,rT=new Float32Array(RING).fill(-9),rL=new Uint8Array(RING);let rI=0;
-let lastProg=0,lastPn=0;
+let lastProg=0,lastPn=0,lastEnd=0;
 // dynamic visuals
 const barV=new Float32Array(NB),PN=96,px=new Float32Array(PN),py=new Float32Array(PN),pvx=new Float32Array(PN),pvy=new Float32Array(PN),pl=new Float32Array(PN),pc=new Uint8Array(PN);
 let kick=0,flash=0,shx=0,shy=0,pI=0;
@@ -552,6 +599,8 @@ function startGame(ch,T0){ // T0: performance.now()-timeline moment that song po
   const N=ch.n;laneNotes=[];for(let i=0;i<keys;i++)laneNotes.push([]);
   for(let i=0;i<N;i++)laneNotes[ch.lane[i]].push(i);
   ptr=new Int32Array(keys);nState=new Uint8Array(N);firstVis=0;
+  hold=ch.hold&&ch.hold.length===N?ch.hold:new Float32Array(N);held=new Int32Array(keys).fill(-1);nW=new Float32Array(N);down.fill(0);holdAcc=0;setTiming(ch.tm||S.timing);
+  lastEnd=0;for(let i=0;i<N;i++)lastEnd=Math.max(lastEnd,ch.time[i]+hold[i]);
   score=combo=maxCombo=judged=accSum=wrong=0;cnts=[0,0,0,0];total=N;rT.fill(-9);pressT.fill(-9);hitT.fill(-9);pl.fill(0);barV.fill(0);kick=flash=shx=shy=0;
   approach=2.4-(S.speed-1)*.17;cal=S.cal;
   audio();src=ctx.createBufferSource();src.buffer=BUF;src.connect(ctx.destination);
@@ -569,8 +618,9 @@ function spawn(L,n){for(let i=0;i<n;i++){const k=pI;pI=(pI+1)%PN;px[k]=-1+(2*L+1
 function judge(L,t){
   const arr=laneNotes[L],p=ptr[L];if(p>=arr.length)return false;
   const idx=arr[p],dt=Math.abs(chart.time[idx]-t);if(dt>WIN)return false;
-  ptr[L]++;nState[idx]=1;
+  ptr[L]++;nState[idx]=hold[idx]>0?3:1;if(hold[idx]>0)held[L]=idx;
   let j=2;for(let i=0;i<3;i++)if(dt<=JUDGE[i][3]){j=i;break}
+  nW[idx]=JUDGE[j][4];lastJ.n=JUDGE[j][0];lastJ.dt=dt;
   cnts[j]++;combo++;if(combo>maxCombo)maxCombo=combo;judged++;accSum+=JUDGE[j][4];
   score+=JUDGE[j][1]*Math.min(4,1+(combo/10|0));
   const e=$('judge');e.textContent=JUDGE[j][0];e.style.color=JUDGE[j][2];
@@ -587,6 +637,11 @@ function miss(idx){
   const e=$('judge');e.textContent='MISS';e.style.color='#ff4d1f';$('combo').textContent='';
   $('acc').textContent=(100*accSum/(judged+wrong)).toFixed(1)+'%';
   shy-=.012;flash=Math.max(flash,.35);
+}
+function finishHold(L,idx,ok){
+  held[L]=-1;
+  if(ok){nState[idx]=1;score+=50*Math.min(4,1+(combo/10|0));$('score').textContent=score;spawn(L,5);hitT[L]=chart.time[idx]+hold[idx];rT[rI]=hitT[L];rL[rI]=L;rI=(rI+1)%RING}
+  else{nState[idx]=2;combo=0;accSum-=nW[idx]*.5;const e=$('judge');e.textContent='DROPPED';e.style.color='#ff4d1f';$('combo').textContent='';$('acc').textContent=(100*accSum/(judged+wrong)).toFixed(1)+'%';shy-=.01;flash=Math.max(flash,.25)}
 }
 function press(L,t){ // a key press: hit, or a wrong-button miss
   if(judge(L,t))return;
@@ -607,13 +662,19 @@ function frame(){
     const arr=laneNotes[L];let p=ptr[L];
     while(p<arr.length&&T[arr[p]]<now-WIN){miss(arr[p]);p++}
     ptr[L]=p;
-    if(AUTO&&p<arr.length&&T[arr[p]]<=now)judge(L,T[arr[p]]);
+    if(AUTO&&p<arr.length&&T[arr[p]]<=now&&judge(L,T[arr[p]])&&held[L]>=0)down[L]=1;
+    const hi=held[L];
+    if(hi>=0){ // a hold in progress: tick points while the key is down, finish when the tail passes
+      const end=T[hi]+hold[hi];
+      if(down[L]){holdAcc+=dt;while(holdAcc>=.1){holdAcc-=.1;score+=10*Math.min(4,1+(combo/10|0));$('score').textContent=score}}
+      if(now>=end){down[L]=AUTO?0:down[L];finishHold(L,hi,!!down[L]||AUTO)}
+    }
   }
-  while(firstVis<chart.n&&T[firstVis]<now-.25)firstVis++;
+  while(firstVis<chart.n&&T[firstVis]+hold[firstVis]<now-.25)firstVis++;
   if(now<0)$('go').textContent=Math.ceil(-now);else if($('go').textContent)$('go').textContent='';
   if(pn-lastProg>100){lastProg=pn;$('prog').style.transform='scaleX('+Math.max(0,Math.min(1,now/A.dur))+')';if(MP.on)netTick(pn)}
   draw(now,dt);
-  if(now>A.dur+.5||(judged>=total&&now>T[chart.n-1]+1.2))finish();
+  if(now>A.dur+.5||(judged>=total&&now>lastEnd+1.2))finish();
 }
 
 function draw(now,dt){
@@ -651,14 +712,19 @@ function draw(now,dt){
     for(let L=0;L<n;L++){
       const cx=-1+(2*L+1)/n,c=laneCol[L],g=Math.max(0,1-(now-Math.max(pressT[L],hitT[L]))/.16);
       if(g>0)q(cx,.17,lw*.95,.17,c[0],c[1],c[2],g*.42,3);
-      q(cx,0,lw*.86,.03*(1+.5*kick),c[0],c[1],c[2],.35+.5*g,1);
+      q(cx,.008,lw*.8,.03*(1+.25*kick),c[0],c[1],c[2],.5+.5*g,6);
     }
-    const T=chart.time,Ln=chart.lane,nh=.022*(1+.3*bp);
+    const T=chart.time,Ln=chart.lane,nh=.03*(1+.3*bp);
     for(let i=firstVis;i<chart.n;i++){
       const y=(T[i]-now)/approach;if(y>1)break;
-      const st=nState[i];if(st===1)continue;const c=laneCol[Ln[i]];
-      if(st===2)q(-1+(2*Ln[i]+1)/n,y,lw*.8,.022,.45,.45,.5,.5,1);
-      else q(-1+(2*Ln[i]+1)/n,y,lw*.8,nh,c[0],c[1],c[2],1,1);
+      const st=nState[i];if(st===1)continue;const c=laneCol[Ln[i]],cx=-1+(2*Ln[i]+1)/n;
+      if(hold[i]>0){ // the sustain tail: from the head (or the hit line once held) up to where the note ends
+        const y0=Math.max(0,y),y1=Math.min(1,(T[i]+hold[i]-now)/approach);
+        if(y1>y0+.002)q(cx,(y0+y1)/2,lw*.3,(y1-y0)/2,st===2?.45:c[0],st===2?.45:c[1],st===2?.5:c[2],st===2?.3:st===3?.75+.2*Math.sin(now*28):.5,7);
+      }
+      if(st===3)continue; // being held: only the tail shows
+      if(st===2)q(cx,y,lw*.8,.03*(1+PERSP*Math.max(0,y)),.45,.45,.5,.5,1);
+      else q(cx,y,lw*.8,nh*(1+PERSP*Math.max(0,y)),c[0],c[1],c[2],1,1); // taller with distance so perspective doesn't flatten it
     }
     for(let i=0;i<RING;i++){const a=(now-rT[i])/.3;if(a<0||a>=1)continue;const c=laneCol[rL[i]];q(-1+(2*rL[i]+1)/n,0,.04+.1*a,.035+.05*a,c[0],c[1],c[2],1-a,2)}
     for(let i=0;i<PN;i++)if(pl[i]>0){const c=laneCol[pc[i]];q(px[i],py[i],.009,.011,c[0],c[1],c[2],Math.min(1,pl[i]*1.4),0)}
@@ -695,21 +761,26 @@ addEventListener('keydown',e=>{
   if(e.code==='Escape'){setPause(!paused);return}
   const L=laneOf[e.code];if(L===undefined||!playing||paused)return;
   e.preventDefault();if(e.repeat||AUTO)return;
-  const t=songTime(e.timeStamp);pressT[L]=t;$('keys').children[L].classList.add('d');press(L,t);
+  const t=songTime(e.timeStamp);pressT[L]=t;down[L]=1;$('keys').children[L].classList.add('d');press(L,t);
 });
-addEventListener('keyup',e=>{const L=laneOf[e.code];if(L!==undefined&&playing)$('keys').children[L].classList.remove('d')});
+addEventListener('keyup',e=>{
+  const L=laneOf[e.code];if(L===undefined||!playing)return;
+  $('keys').children[L].classList.remove('d');down[L]=0;
+  if(held&&held[L]>=0&&!AUTO){const idx=held[L],t=songTime(e.timeStamp);finishHold(L,idx,t>=chart.time[idx]+hold[idx]-.15)} // released within 150 ms of the tail = clean
+});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&playing&&!paused)setPause(true)});
 
 /* ---------- menu / song loading ---------- */
 function refreshOpts(){
   document.querySelectorAll('[data-d]').forEach(b=>b.classList.toggle('on',b.dataset.d===S.diff));
   $('keysel').value=S.keys;$('keyhint').textContent=KEYSETS[S.keys].map(k=>LBL[k]).join(' ');
-  $('speed').value=S.speed;$('spv').textContent=S.speed;$('cal').value=S.cal;$('cav').textContent=S.cal;$('engine').value=S.accurate?'1':'0';$('mode').value=S.mode;$('pname').value=S.name;
+  $('speed').value=S.speed;$('spv').textContent=S.speed;$('cal').value=S.cal;$('cav').textContent=S.cal;$('engine').value=S.accurate?'1':'0';$('mode').value=S.mode;$('timing').value=S.timing;$('pname').value=S.name;
 }
 document.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{S.diff=b.dataset.d;S.keys=DIFFS[S.diff].keys;save();refreshOpts()});
 $('keysel').onchange=e=>{S.keys=+e.target.value;save();refreshOpts()};
 $('speed').oninput=e=>{S.speed=+e.target.value;save();refreshOpts()};
 $('engine').onchange=e=>{S.accurate=e.target.value==='1';save();refreshOpts()};
+$('timing').onchange=e=>{S.timing=e.target.value;save();refreshOpts()};
 $('mode').onchange=e=>{S.mode=e.target.value;save();refreshOpts()};
 $('cal').oninput=e=>{S.cal=+e.target.value;save();refreshOpts()};
 $('pname').oninput=e=>{S.name=e.target.value.trim().slice(0,14)||S.name;save()};
@@ -736,7 +807,7 @@ async function openSong(o){ // o: {id,name,bytes?,demo?}
       if(!bytes)throw new Error('song missing from cache');
       prog(.04,'Decoding audio…');await tick();
       BUF=await ctx.decodeAudioData(bytes.slice(0));
-      if(rec&&rec.A&&rec.A.v===7&&rec.A.onT&&rec.A.ai===!!S.accurate){A=rec.A;prog(1,'Loaded from this browser — no re-analysis needed')}
+      if(rec&&rec.A&&rec.A.v===8&&rec.A.onT&&rec.A.ai===!!S.accurate){A=rec.A;prog(1,'Loaded from this browser — no re-analysis needed')}
       else{prog(.06,'Analyzing…');await tick();A=await analyze(BUF,prog);await cachePut(o.id,o.name,bytes,A)}
       SONG={id:o.id,name:o.name,bytes};
     }
@@ -785,7 +856,7 @@ function lobbyRender(){
   if(host){const all=[...MP.conns.values()].every(e=>e.st==='ready');$('start').disabled=!all;$('start').style.opacity=all?1:.4;$('lstat').textContent=all?(MP.conns.size?'Everyone is ready.':'Waiting for players — or start solo.'):'Waiting for players to finish loading…'}
 }
 let lastHostChart=null;
-function hostMeta(){return{t:'meta',songId:SONG.id,name:SONG.name,size:SONG.bytes?SONG.bytes.byteLength:0,bpm:A.bpm,offset:A.offset,dur:A.dur,diff:S.diff,keys:lastHostChart.keys,chart:{time:Array.from(lastHostChart.time),lane:Array.from(lastHostChart.lane)}}}
+function hostMeta(){return{t:'meta',songId:SONG.id,name:SONG.name,size:SONG.bytes?SONG.bytes.byteLength:0,bpm:A.bpm,offset:A.offset,dur:A.dur,diff:S.diff,keys:lastHostChart.keys,chart:{time:Array.from(lastHostChart.time),lane:Array.from(lastHostChart.lane),hold:Array.from(lastHostChart.hold)},tm:S.timing}}
 const bcast=m=>{for(const e of MP.conns.values())if(e.c.open)e.c.send(m)};
 function bcastPlayers(){lobbyRender();bcast({t:'pl',l:lobbyList()})}
 
@@ -886,7 +957,7 @@ function guestData(d){
     case'full':leaveRoom('That room is full or already in a game.');break;
   }
 }
-const guestChart=()=>{const m=MP.meta;return{time:Float32Array.from(m.chart.time),lane:Uint8Array.from(m.chart.lane),n:m.chart.time.length,keys:m.keys}};
+const guestChart=()=>{const m=MP.meta;return{time:Float32Array.from(m.chart.time),lane:Uint8Array.from(m.chart.lane),hold:Float32Array.from(m.chart.hold||[]),n:m.chart.time.length,keys:m.keys,tm:m.tm}};
 async function guestLoad(m){
   const c=MP.hostConn;$('lstat').textContent='Checking this browser for the song…';
   if(m.songId==='demo'){BUF=demoSong();SONG={id:'demo',name:'Demo song',bytes:null};finishGuest(null,null,false);return}
@@ -920,7 +991,7 @@ $('tolobby').onclick=()=>{$('results').hidden=true;MP.inGame=false;MP.done=false
 
 refreshOpts();resize();renderRecent();
 window.__lab={analyze,makeChart,monoOf,CP,S};
-window.__nb={probe(){const n=songTime(performance.now());return{now:n,codes:keyCodes,d:laneNotes.map((a,L)=>ptr[L]<a.length?chart.time[a[ptr[L]]]-n:null)}},get stats(){return{wrong,combo,cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch,mp:MP.on,role:MP.role,ready:MP.ready,off:MP.off,board:MP.board}},get code(){return MP.code}};
+window.__nb={get lastJ(){return lastJ},chartInfo(){return{time:Array.from(chart.time),lane:Array.from(chart.lane),hold:Array.from(hold),st:Array.from(nState)}},probe(){const n=songTime(performance.now());return{now:n,codes:keyCodes,d:laneNotes.map((a,L)=>ptr[L]<a.length?chart.time[a[ptr[L]]]-n:null),st:Array.from(nState)}},get stats(){return{wrong,combo,cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch,mp:MP.on,role:MP.role,ready:MP.ready,off:MP.off,board:MP.board}},get code(){return MP.code}};
 </script>
 </body>
 </html>

@@ -98,6 +98,7 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
   <div class="bar" id="abar"><i id="abari"></i></div>
   <p id="astat"></p>
   <div id="opts" hidden>
+    <div id="optset">
     <div class="row"><span>01 / Difficulty</span><div class="seg">
       <button data-d="easy">Easy</button><button data-d="normal">Normal</button><button data-d="hard">Hard</button><button data-d="expert">Expert</button><button data-d="insane">Insane</button></div></div>
     <div class="row"><span>02 / Keys</span><select id="keysel"><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option></select><em id="keyhint"></em></div>
@@ -106,6 +107,7 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
     <div class="row"><span>05 / Melody engine</span><select id="engine"><option value="1">AI · accurate (1.2 MB download, once)</option><option value="0">Built-in · fast</option></select></div>
     <div class="row"><span>06 / Chart follows</span><select id="mode"><option value="auto">Auto · drums, then loudest instrument</option><option value="drums">Drums only</option><option value="melody">Melody only</option></select></div>
     <div class="row"><span>07 / Timing window</span><select id="timing"><option value="relaxed">Relaxed · ±32 / 65 / 105 ms</option><option value="strict">Strict · ±24 / 48 / 78 ms</option><option value="brutal">Brutal · ±16 / 34 / 55 ms</option></select></div>
+    </div>
     <p id="info"></p>
     <button id="play" class="big on">Play solo</button>
     <button id="host" class="big">Host a room</button>
@@ -130,6 +132,8 @@ input[type=text]:focus{outline:none;border-color:var(--fg)}
 </div></div>
 
 <div id="pause" class="ov" hidden><div class="card"><h1>Paused</h1>
+  <p class="sub" id="pnote">Speed, offset and timing apply instantly. Difficulty, keys, chart and engine changes rebuild the chart from here.</p>
+  <div class="bar" id="pbar"><i id="pbari"></i></div><p id="pstat"></p>
   <button id="resume" class="big on">Resume (Esc)</button><button id="quit" class="big">Quit to menu</button></div></div>
 
 <div id="results" class="ov" hidden><div class="card"><div id="grade"></div>
@@ -591,7 +595,7 @@ function anchor(){
 const songTime=(perf)=>aCtx+(perf-aPerf)/1000-startAt-cal/1000;
 const hex=c=>'#'+c.map(v=>Math.round(v*255).toString(16).padStart(2,'0')).join('');
 
-function startGame(ch,T0){ // T0: performance.now()-timeline moment that song position 0 is heard
+function loadChart(ch,from){ // set up a chart; notes before `from` (song seconds) count as already played
   chart=ch;keys=ch.keys;lastChart=ch;
   keyCodes=KEYSETS[keys];laneOf={};keyCodes.forEach((k,i)=>laneOf[k]=i);
   laneCol=keyCodes.map(k=>KCOL[k]);
@@ -599,9 +603,16 @@ function startGame(ch,T0){ // T0: performance.now()-timeline moment that song po
   const N=ch.n;laneNotes=[];for(let i=0;i<keys;i++)laneNotes.push([]);
   for(let i=0;i<N;i++)laneNotes[ch.lane[i]].push(i);
   ptr=new Int32Array(keys);nState=new Uint8Array(N);firstVis=0;
-  hold=ch.hold&&ch.hold.length===N?ch.hold:new Float32Array(N);held=new Int32Array(keys).fill(-1);nW=new Float32Array(N);down.fill(0);holdAcc=0;setTiming(ch.tm||S.timing);
+  hold=ch.hold&&ch.hold.length===N?ch.hold:new Float32Array(N);held=new Int32Array(keys).fill(-1);nW=new Float32Array(N);down.fill(0);holdAcc=0;
+  let passed=0;for(let i=0;i<N;i++)if(ch.time[i]<from){nState[i]=1;passed++}
+  for(let L=0;L<keys;L++){const a=laneNotes[L];while(ptr[L]<a.length&&nState[a[ptr[L]]])ptr[L]++}
+  total=judged+(N-passed);
   lastEnd=0;for(let i=0;i<N;i++)lastEnd=Math.max(lastEnd,ch.time[i]+hold[i]);
-  score=combo=maxCombo=judged=accSum=wrong=0;cnts=[0,0,0,0];total=N;rT.fill(-9);pressT.fill(-9);hitT.fill(-9);pl.fill(0);barV.fill(0);kick=flash=shx=shy=0;
+}
+function startGame(ch,T0){ // T0: performance.now()-timeline moment that song position 0 is heard
+  setTiming(ch.tm||S.timing);
+  score=combo=maxCombo=judged=accSum=wrong=0;cnts=[0,0,0,0];rT.fill(-9);pressT.fill(-9);hitT.fill(-9);pl.fill(0);barV.fill(0);kick=flash=shx=shy=0;resumePos=0;
+  loadChart(ch,0);
   approach=2.4-(S.speed-1)*.17;cal=S.cal;
   audio();src=ctx.createBufferSource();src.buffer=BUF;src.connect(ctx.destination);
   aPerf=0;anchor();startAt=aCtx+((T0||performance.now()+LEAD*1000)-aPerf)/1000;
@@ -611,6 +622,7 @@ function startGame(ch,T0){ // T0: performance.now()-timeline moment that song po
   $('board').hidden=!MP.on;if(MP.on){MP.inGame=true;MP.board=[];renderBoard()}
   playing=true;paused=false;lastPn=performance.now();resize();cancelAnimationFrame(raf);raf=requestAnimationFrame(frame);
 }
+let resumePos=0;
 let lastChart=null;
 function stopSrc(){if(src){try{src.stop()}catch(e){}src.disconnect();src=null}}
 
@@ -671,7 +683,7 @@ function frame(){
     }
   }
   while(firstVis<chart.n&&T[firstVis]+hold[firstVis]<now-.25)firstVis++;
-  if(now<0)$('go').textContent=Math.ceil(-now);else if($('go').textContent)$('go').textContent='';
+  if(now<resumePos)$('go').textContent=Math.ceil(resumePos-now);else if($('go').textContent)$('go').textContent='';
   if(pn-lastProg>100){lastProg=pn;$('prog').style.transform='scaleX('+Math.max(0,Math.min(1,now/A.dur))+')';if(MP.on)netTick(pn)}
   draw(now,dt);
   if(now>A.dur+.5||(judged>=total&&now>lastEnd+1.2))finish();
@@ -747,12 +759,44 @@ function finish(){
   if(MP.on){MP.done=true;netTick(1e12,true);renderBoard()}
 }
 function toMenu(){
+  optHome();
   if(MP.on){leaveRoom();return}
   playing=false;paused=false;cancelAnimationFrame(raf);stopSrc();$('hud').hidden=true;$('pause').hidden=$('results').hidden=true;$('menu').hidden=false;draw(0,0);
 }
+let pauseSnap=null,pausePos=0,resuming=false;
+const optHome=()=>{const o=$('optset'),h=$('opts');if(o.parentNode!==h)h.insertBefore(o,$('info'))};
 async function setPause(p){
-  if(!playing||p===paused||MP.on)return;paused=p;$('pause').hidden=!p;
-  if(p){await ctx.suspend()}else{await ctx.resume();aPerf=0;anchor();lastPn=performance.now();raf=requestAnimationFrame(frame)}
+  if(!playing||p===paused||MP.on||resuming)return;
+  if(p){
+    pausePos=songTime(performance.now());paused=true;pauseSnap={diff:S.diff,keys:S.keys,mode:S.mode,accurate:S.accurate};
+    $('pause').querySelector('.card').insertBefore($('optset'),$('pbar'));refreshOpts();
+    $('pstat').textContent='';$('pbar').style.visibility='hidden';$('pause').hidden=false;await ctx.suspend();
+  }else await resumeGame();
+}
+async function resumeGame(){ // apply changed options, then continue after a short count-in
+  resuming=true;$('resume').disabled=true;$('quit').disabled=true;
+  const sn=pauseSnap,reAn=S.accurate!==sn.accurate,reChart=reAn||S.diff!==sn.diff||S.keys!==sn.keys||S.mode!==sn.mode;
+  let nch=null,note='';
+  try{
+    if(reAn){ // different melody engine: analyse the song again (can take a while with the AI engine)
+      $('pbar').style.visibility='visible';
+      const A2=await analyze(BUF,(f,t)=>{$('pbari').style.width=(f*100)+'%';$('pstat').textContent=t});
+      A=A2;if(SONG&&SONG.bytes)cachePut(SONG.id,SONG.name,SONG.bytes,A);
+    }
+    if(reChart){nch=makeChart(A,S.diff,S.keys,S.mode);if(!nch){note='Too few notes with those settings — kept the previous chart.';Object.assign(S,sn);save()}}
+  }catch(e){console.warn('settings change failed',e);note='Could not apply that change.';Object.assign(S,sn);save();nch=null}
+  await ctx.resume();aPerf=0;anchor();
+  // restart the song from where it paused, with a 2 s count-in (notes scroll in during it)
+  stopSrc();src=ctx.createBufferSource();src.buffer=BUF;src.connect(ctx.destination);
+  const COUNT=2,when=aCtx+((performance.now()+COUNT*1000)-aPerf)/1000;startAt=when-pausePos;src.start(when,Math.max(0,Math.min(pausePos,BUF.duration-.05)));
+  resumePos=pausePos;
+  if(nch)loadChart(nch,pausePos);
+  else if(held){for(let L=0;L<keys;L++)if(held[L]>=0){nState[held[L]]=1;held[L]=-1}down.fill(0)}
+  for(const c of $('keys').children)c.classList.remove('d');
+  approach=2.4-(S.speed-1)*.17;cal=S.cal;setTiming(S.timing);
+  optHome();refreshOpts();$('pause').hidden=true;$('resume').disabled=false;$('quit').disabled=false;
+  if(note){const e=$('judge');e.textContent=note;e.style.color='#f2b134'}
+  paused=false;resuming=false;lastPn=performance.now();raf=requestAnimationFrame(frame);
 }
 
 /* ---------- input ---------- */
@@ -991,7 +1035,7 @@ $('tolobby').onclick=()=>{$('results').hidden=true;MP.inGame=false;MP.done=false
 
 refreshOpts();resize();renderRecent();
 window.__lab={analyze,makeChart,monoOf,CP,S};
-window.__nb={get lastJ(){return lastJ},chartInfo(){return{time:Array.from(chart.time),lane:Array.from(chart.lane),hold:Array.from(hold),st:Array.from(nState)}},probe(){const n=songTime(performance.now());return{now:n,codes:keyCodes,d:laneNotes.map((a,L)=>ptr[L]<a.length?chart.time[a[ptr[L]]]-n:null),st:Array.from(nState)}},get stats(){return{wrong,combo,cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch,mp:MP.on,role:MP.role,ready:MP.ready,off:MP.off,board:MP.board}},get code(){return MP.code}};
+window.__nb={get live(){return{keys,notes:chart&&chart.n,WIN,approach,cal,paused,total,judged,ai:A&&A.ai,bpm:A&&A.bpm}},get lastJ(){return lastJ},chartInfo(){return{time:Array.from(chart.time),lane:Array.from(chart.lane),hold:Array.from(hold),st:Array.from(nState)}},probe(){const n=songTime(performance.now());return{now:n,codes:keyCodes,d:laneNotes.map((a,L)=>ptr[L]<a.length?chart.time[a[ptr[L]]]-n:null),st:Array.from(nState)}},get stats(){return{wrong,combo,cnts,score,maxCombo,total,bpm:A&&A.bpm,offset:A&&A.offset,notes:chart&&chart.n,pitched:chart&&chart.fromPitch,mp:MP.on,role:MP.role,ready:MP.ready,off:MP.off,board:MP.board}},get code(){return MP.code}};
 </script>
 </body>
 </html>
